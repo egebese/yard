@@ -1,0 +1,22 @@
+[
+{"op":"param","name":"item_d","value":66,"note":"MEASURE: widest diameter of the thing"},
+{"op":"param","name":"item_gap","value":0.5,"note":"gap per side"},
+{"op":"param","name":"cup_h","value":60,"note":"how deep it sits"},
+{"op":"param","name":"cup_wall","value":2.4,"note":"wall and floor"},
+{"op":"param","name":"cup_od","value":"item_d + 2*item_gap + 2*cup_wall","note":"outer diameter, follows from the others"},
+{"op":"param","name":"plate_w","value":44,"note":"wall plate"},
+{"op":"param","name":"plate_t","value":5,"note":"wall plate"},
+{"op":"param","name":"cup_screw","value":4.5,"note":"screw hole: M4 or 4 mm wood screw"},
+{"op":"add","node":{"id":"cup-body","name":"Cup","shape":{"kind":"cylinder","d":"cup_od","h":"cup_h"},"pos":[0,"-cup_od/2",0]}},
+{"op":"add","node":{"id":"cup-back","name":"Back","shape":{"kind":"box","size":["plate_w","cup_od/4","cup_h"]},"pos":[0,"-cup_od/8",0]}},
+{"op":"add","node":{"id":"cup-plate","name":"Wall plate","shape":{"kind":"extrude","sketch":{"loops":[{"type":"rect","at":[0,"(cup_h + 30)/2"],"size":["plate_w","cup_h + 30"],"r":6}]},"h":"plate_t"},"rot":[90,0,0]}},
+{"op":"add","node":{"id":"cup-bore","name":"Room for the thing","hole":true,"shape":{"kind":"cylinder","d":"item_d + 2*item_gap","h":"cup_h + 40"},"pos":[0,"-cup_od/2","cup_wall"]}},
+{"op":"add","node":{"id":"cup-drain","name":"Drain","hole":true,"shape":{"kind":"cylinder","d":12,"h":"cup_wall + 2"},"pos":[0,"-cup_od/2",-1]}},
+{"op":"add","node":{"id":"cup-s1","name":"Left screw","hole":true,"shape":{"kind":"cylinder","d":"cup_screw","h":"plate_t + 2"},"rot":[90,0,0],"pos":["7 - plate_w/2",1,"cup_h + 18"]}},
+{"op":"add","node":{"id":"cup-c1","name":"Left screw head","hole":true,"shape":{"kind":"cone","d1":"cup_screw","d2":"cup_screw*2.2","h":3},"rot":[90,0,0],"pos":["7 - plate_w/2","2.5 - plate_t","cup_h + 18"]}},
+{"op":"add","node":{"id":"cup-s2","name":"Right screw","hole":true,"shape":{"kind":"cylinder","d":"cup_screw","h":"plate_t + 2"},"rot":[90,0,0],"pos":["plate_w/2 - 7",1,"cup_h + 18"]}},
+{"op":"add","node":{"id":"cup-c2","name":"Right screw head","hole":true,"shape":{"kind":"cone","d1":"cup_screw","d2":"cup_screw*2.2","h":3},"rot":[90,0,0],"pos":["plate_w/2 - 7","2.5 - plate_t","cup_h + 18"]}},
+{"op":"group","ids":["cup-body","cup-back","cup-plate","cup-bore","cup-drain","cup-s1","cup-c1","cup-s2","cup-c2"],"id":"holder","name":"Holder"},
+{"op":"set","id":"holder","patch":{"mods":[{"type":"chamfer","d":0.6,"edges":"bottom"}],"print":{"apart":[0,0,0]}}},
+{"op":"add","node":{"id":"holder-test","name":"Fit test: ring","print":{"apart":[0,0,0]},"shape":{"kind":"tube","od":"cup_od","id":"item_d + 2*item_gap","h":8},"pos":["cup_od + 15","-cup_od/2",0]}}
+]

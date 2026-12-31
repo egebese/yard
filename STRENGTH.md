@@ -1,0 +1,106 @@
+# What a print may carry: Yard's standard
+
+`yard test load` rates a part: the weight it may carry in its use, not the weight that breaks it.
+
+```
+rated kg = kg at which a poor print first gives way  ×  time  ×  warmth  ×  safety
+```
+
+It is a rule for designing, made from the published tests below. It is no certificate: the trial it names, on the real part in its place, decides. Nothing is rated that could hurt someone.
+
+## 1. When does it first give way?
+
+The part is cut into about 22 000 boxes that follow its flat faces and solved as linear finite elements (`crates/yard-physics/src/load.rs`, `grid.rs`, `plastic.rs`).
+
+- **As it is sliced.** Walls, top and bottom are solid as thick as the slicer's profile says. The rest is infill with a stiffness of its own.
+- **As it lies on the bed.** Across the layers the plastic is softer and weaker. Grid infill, Bambu's standard, stands at 45° to the bed's edges: it carries upwards and along its lines, and almost nothing across them.
+- **As it is held.** `screws` clamps it around its screw holes under a head twice as wide as the hole; the wall behind pushes back but does not pull. Other sides are held fast, as if glued.
+- **Two ways to break.** The plastic gives way (von Mises, against the strength along the layers), or the layers part (pull and slide between them, against the strength across). Infill is judged by what its walls carry.
+- **Not at a point.** The stress is the mean within 2 mm of a place, 1 mm for parting layers: the theory of critical distances, which puts that length at 2.4 mm for printed PLA [1].
+- **A poor print** has the data sheet's mean strength less two standard deviations. A thin skin over infill bears less than solid plastic: 0.72 of it up to 0.87 mm, all of it from 2.4 mm.
+
+| Plastic | Stiffness along / across, MPa | Strength along / across, MPa | Poor print | Softens | From |
+| --- | --- | --- | --- | --- | --- |
+| PLA | 2580 / 2060 | 35 / 31 | −23 % / −20 % | 57 °C | Bambu PLA Basic |
+| PETG | 1810 / 1540 | 34 / 23 | −24 % / −35 % | 69 °C | Bambu PETG HF, the weaker of its two |
+| ABS | 2200 / 1960 | 33 / 28 | −18 % / −15 % | 87 °C | Bambu ABS |
+| ASA | 2450 / 2120 | 37 / 31 | −17 % / −26 % | 100 °C | Bambu ASA |
+| PC | 2110 / 1450 | 62 / 56 | −7 % / −7 % | 112 °C | Bambu PC |
+| Nylon | 720 / 590 | 34 / 20 | −10 % / −20 % | 70 °C | Polymaker CoPA, moist; across and softening estimated |
+| TPU | 10 / 7.4 | 15 / 12 | −10 % | 60 °C | Bambu TPU 95A HF, strength cut: it stretches too far for this method |
+
+Infill, as shares of solid plastic at density *r*, from single cells worked out in full (grid, gyroid, cubic, 10 to 80 %):
+
+| | Along its lines | At 45° to them | Upwards |
+| --- | --- | --- | --- |
+| Grid at 25 % | 0.13 | 0.005 | 0.23 |
+| Gyroid at 25 % | 0.09 | 0.09 | 0.09 |
+
+## 2. How long? (`lasts`)
+
+Plastic under a lasting load gives way at a fraction of its strength. Every tenfold of time costs about the same share.
+
+| | Share left | Why |
+| --- | --- | --- |
+| `moments` | 1 | What data sheets measure |
+| `hours`, up to a day | PLA 0.56, others 0.58, PC 0.67 | On the line between a minute and a year |
+| `always`, a year and more | PLA 0.2, PETG, ABS, ASA, nylon 0.25, PC 0.4 | PLA loses 14 MPa of about 100 per tenfold of time: half its strength for a day, a quarter for three months [2]. ABS broke after 20 h at 27.6 MPa and 1600 h at 16.5 MPa; 10 years: 10 MPa [3]. PC stood 76 % for over three months [2]. For PETG no test to breaking was found; it creeps evenly up to half its strength [4] and is taken like ABS |
+| `often`, 100 000 times | 0.17 | Printed PLA: 10 % at 2 million times, slope 5.5, for 9 of 10 parts [5]; taken for all plastics |
+
+A lasting load also doubles the bending (`sag_later`): PLA had 56 % of its stiffness left after a week [6].
+
+## 3. How warm? (`warmth`)
+
+A straight line from 1 at 23 °C to 0 where it softens. Within 15 °C of that nothing that stays is rated.
+
+## 4. What if it breaks? (`stakes`)
+
+| | Safety factor | |
+| --- | --- | --- |
+| `little` | 1.5 | It is printed again |
+| `normal` | 2 | A mess; makers of plastics ask for 2 at least [7] |
+| `high` | 4 | Something dear, a bruise |
+| `people` | not rated | Overhead, climbing, children, vehicles, lifting |
+
+Together a solid part of PETG that always carries may be used to 9 % of its strength, or about 15 % as a bent bar is reckoned; the usual guide for plastics says 10 to 25 % for lasting loads, half that where failure matters [8].
+
+It must not bend further than 5 % of its size either.
+
+The weight is also tried where it could slip to: at the ends of the part each way, furthest out, and where the part bends most. `Enough` means rated for the weight at all of these places; else it is `IfItStays`, and no trial is named. They are up to six samples on rough boxes, not every place: a weak spot between them goes unseen, so a load that could plausibly get elsewhere, or pull another way, needs a test of its own. Other ways to make a part are rated where it was put and at the worst of these places on the part as it is.
+
+## 5. The trial
+
+Creep can be shown in a day with more weight: `proof` is the weight that, borne for 24 hours, stands for the time asked, and never less than 0.75 of the safety factor. It passes when nothing cracked, whitened or loosened and it springs back.
+
+## How far to trust it
+
+| Checked against | Result |
+| --- | --- |
+| Beams and shelves by hand | Bending within 5 %, stress within 12 % |
+| Another program that knows nothing of Yard, every wall and line of infill in place, 0.5 mm bricks: L-bracket on a bolt | 0.71 mm to its 0.69 solid; 3.43 to 3.54 at 15 % grid; same weakest place |
+| The same: wall hook on two screws | 0.167 mm to 0.167 solid; 0.221 to 0.235 at 6 walls 25 %; 0.433 to 0.423 at 2 walls 15 % |
+| 30 kinds of hollow PLA bars, bent to breaking [9]; only the plastic's strength taken from their solid ones | 0.91 of the measured strength on average, 0.68 to 1.25 at the extremes. The skin's 0.72 was chosen on these bars |
+| PLA tube bent across its layers, 576 to 684 N [10] | Gives way at 251 to 377 N |
+| PLA L-bracket on a bolt, one wall: 280 N at 15 %, 457 N at 30 % infill [11] | First gives way at 64 to 102 N in both |
+
+So the bending is right, bars come out near, and real shapes broke at 1.5 to 7 times what was foretold: plastic yields at the busiest place and hands the load on, and their filament was stronger than ours. The error lies on the safe side in all that was found, which is little: no published test of a printed PETG part with all its sizes was found, and none of Yard's own parts has been broken yet.
+
+**Not in it:** thin columns that buckle, blows and drops, threads, inserts, glue, the wall and its anchors, snap-fits, solvents (PC and ABS crack), sun, wet nylon beyond room moisture, bad layers from a cold or moist print. Filament with fibres is taken for its plain plastic.
+
+`crates/yard-physics/tests/tests.rs` holds these comparisons. A change of a number here needs a source and those tests.
+
+## Sources
+
+1. Ahmed, Susmel: static assessment of notched 3D-printed PLA, [eprints.whiterose.ac.uk/138308](https://eprints.whiterose.ac.uk/id/eprint/138308/)
+2. Smit et al. 2010: time-dependent failure of amorphous polylactides, [PMC2805790](https://pmc.ncbi.nlm.nih.gov/articles/PMC2805790)
+3. Sudbury Neutrino Observatory 1992: creep rupture of ABS, [SNO-STR-92-055](https://sno.phy.queensu.ca/sno/str/SNO-STR-92-055.pdf)
+4. Viscoelastic creep of printed PETG, [Polymers 17, 2075](https://www.mdpi.com/2073-4360/17/15/2075)
+5. Ezeh, Susmel 2019: reference strengths for printed PLA, [10.1002/mdp2.45](https://onlinelibrary.wiley.com/doi/full/10.1002/mdp2.45)
+6. Flexural creep of printed PLA, [arXiv 2302.11240](https://arxiv.org/abs/2302.11240)
+7. Covestro / Lanxess: Part and Mold Design, [guide](https://techcenter.lanxess.com/scp/americas/en/docguard/Part_and_Mold_Design_Guide.pdf?docId=77015)
+8. Designing with Plastic: The Fundamentals, table 7.01, [guide](http://toolingworld.com/sites/default/files/designing_with_plastic.pdf)
+9. Buss et al. 2026: flexural strength by infill, pattern and direction, [10.3390/jmmp10010021](https://doi.org/10.3390/jmmp10010021)
+10. Kuznetsov et al. 2018: strength of PLA across layers, [10.3390/polym10030313](https://doi.org/10.3390/polym10030313)
+11. Noor 2026: stress-guided infill in L-brackets, [Polymers 18, 2321](https://www.mdpi.com/2073-4360/18/19/2321)
+
+The strengths, spreads and softening temperatures are from the makers' data sheets. The straight line for warmth, the factors for `little` and `high`, the shares of nylon and TPU, and all numbers of wood, metal, acrylic and glass are judgement.

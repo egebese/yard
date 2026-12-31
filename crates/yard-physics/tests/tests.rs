@@ -1,0 +1,317 @@
+//! Motion, load and tipping against numbers worked out by hand.
+
+use glam::{DQuat, DVec3};
+use serde_json::{Value, json};
+use yard_kernel::{Kernel, Piece};
+use yard_model::{Break, Doc, Error, Infill, Lasts, Layers, LoadRequest, LoadResult, Material, Op, Printing, Stakes, TipRequest, Values, Verdict, apply};
+use yard_physics::{simulate, tip};
+
+fn scene(ops: Value) -> (Doc, Vec<Piece>) {
+    let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
+    let (mut kernel, mut doc) = (Kernel::new(std::env::temp_dir()), Doc::new("t"));
+    apply(&mut doc, &ops, &mut |d, id| kernel.bounds(d, id).map_err(|e| Error::Invalid(e.0))).unwrap();
+    let pieces = kernel.pieces(&doc).unwrap();
+    (doc, pieces)
+}
+
+fn cube(id: &str, size: [f64; 3], pos: [f64; 3]) -> Value {
+    json!({"op": "add", "node": {"id": id, "pos": pos, "shape": {"kind": "box", "size": size}}})
+}
+
+fn about(got: f64, want: f64, share: f64) {
+    assert!((got - want).abs() <= want.abs() * share, "got {got}, expected about {want}");
+}
+
+/// As sliced for strength on a 0.4 mm nozzle.
+fn strong() -> Printing {
+    Printing::new(6, 25, 0.4)
+}
+
+fn load(doc: &Doc, pieces: &[Piece], req: Value, printing: Printing) -> LoadResult {
+    yard_physics::load(doc, pieces, &serde_json::from_value(req).unwrap(), &printing).unwrap().0
+}
+
+/// The parts as printed with their layers stacked along `up`.
+fn stacked(pieces: &[Piece], up: DVec3) -> Vec<Piece> {
+    pieces.iter().cloned().map(|p| Piece { bed: Some(DQuat::from_rotation_arc(up, DVec3::Z)), ..p }).collect()
+}
+
+#[test]
+fn a_drawer_stops_at_what_stands_in_its_way() {
+    let (doc, pieces) = scene(json!([
+        cube("tray", [100.0, 200.0, 40.0], [0.0, 0.0, 1.0]),
+        cube("base", [120.0, 200.0, 5.0], [0.0, 0.0, -4.3]),
+        cube("cup", [30.0, 30.0, 30.0], [0.0, -250.0, 0.0]),
+        cube("pen", [5.0, 5.0, 5.0], [0.0, -190.0, 43.0]),
+        // Thinner than any stride of the search.
+        cube("card", [30.0, 0.4, 30.0], [40.0, -280.0, 0.0]),
+        cube("lid", [100.0, 10.0, 5.0], [0.0, 95.0, 41.0]),
+        {"op": "motion", "motion": {"id": "pull", "name": "Pull", "ids": ["tray"], "kind": "slide", "axis": [0, -2, 0], "from": 0, "to": 190}},
+    ]));
+    let s = simulate(&doc, &pieces, &Values::new()).unwrap();
+    let run = &s.runs[0];
+    assert_eq!(run.hits.iter().map(|h| h.with.as_str()).collect::<Vec<_>>(), ["cup", "card"]);
+    about(run.free[1], 135.0, 0.001);
+    about(run.hits[1].value, 179.8, 0.001);
+    assert!((run.near.iter().find(|n| n.with == "base").unwrap().gap - 0.3).abs() < 0.01);
+    assert!((run.near.iter().find(|n| n.with == "pen").unwrap().gap - 2.0).abs() < 0.01);
+    assert!(s.overlaps.is_empty() && s.joined.is_empty());
+    let pulled = simulate(&doc, &pieces, &Values::from([("pull".into(), 150.0)])).unwrap();
+    assert_eq!(pulled.overlaps.iter().map(|c| c.with.as_str()).collect::<Vec<_>>(), ["cup"]);
+}
+
+#[test]
+fn an_arm_turns_on_the_mast_that_carries_it() {
+    let (mut doc, pieces) = scene(json!([
+        cube("mast", [10.0, 10.0, 100.0], [0.0, 0.0, 0.0]),
+        cube("arm", [100.0, 10.0, 10.0], [55.5, 0.0, 101.0]),
+        cube("wall", [200.0, 10.0, 120.0], [0.0, 65.0, 0.0]),
+        {"op": "motion", "motion": {"id": "lift", "name": "Lift", "ids": ["mast"], "kind": "slide", "axis": [0, 0, 1], "from": 0, "to": 50}},
+        {"op": "motion", "motion": {"id": "swing", "name": "Swing", "ids": ["arm"], "kind": "turn", "axis": [0, 0, 1], "at": [0, 0, 0], "from": 0, "to": 90, "on": "lift"}},
+    ]));
+    // The corner at (105.5, 5) reaches y = 60.
+    let want = (60.0f64 / 105.5f64.hypot(5.0)).asin().to_degrees() - (5.0f64 / 105.5).atan().to_degrees();
+    about(simulate(&doc, &pieces, &Values::new()).unwrap().runs[1].free[1], want, 0.01);
+    // Lifted by 25 it clears the wall.
+    let high = simulate(&doc, &pieces, &Values::from([("lift".into(), 25.0)])).unwrap();
+    assert_eq!(high.runs[1].free[1], 90.0);
+    assert_eq!(high.runs[0].free, [0.0, 50.0]);
+    // Edits keep motions whole.
+    let run = |doc: &mut Doc, op: Value| apply(doc, &[serde_json::from_value(op).unwrap()], &mut |_, _| unreachable!()).map(|_| ());
+    assert!(run(&mut doc.clone(), json!({"op": "motion", "motion": {"id": "lift", "name": "Lift", "ids": ["mast"], "kind": "slide", "axis": [0, 0, 1], "from": 0, "to": 50, "on": "swing"}})).is_err());
+    assert!(run(&mut doc.clone(), json!({"op": "motion", "motion": {"id": "x", "name": "X", "ids": ["arm"], "kind": "slide", "axis": [0, 0, 1], "from": 0, "to": 5}})).is_err());
+    run(&mut doc, json!({"op": "remove", "ids": ["mast"]})).unwrap();
+    assert_eq!(doc.motions.len(), 2);
+    run(&mut doc, json!({"op": "remove_motion", "id": "lift"})).unwrap();
+    assert_eq!(doc.motions[0].on, None);
+    run(&mut doc, json!({"op": "remove", "ids": ["arm"]})).unwrap();
+    assert!(doc.motions.is_empty());
+}
+
+#[test]
+fn a_beam_bends_as_the_textbook_says() {
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "beam", "material": "steel", "pos": [0, 0, 0], "shape": {"kind": "box", "size": [300, 30, 6]}}},
+    ]));
+    // Held at the left end, 2 kg on the right one.
+    let req: LoadRequest = serde_json::from_value(json!({"ids": ["beam"], "kg": 2, "at": [150, 0, 6], "foot": 10, "hold": "left"})).unwrap();
+    let (r, field) = yard_physics::load(&doc, &pieces, &req, &strong()).unwrap();
+    let (force, inertia) = (2.0 * 9.81, 30.0 * 6.0f64.powi(3) / 12.0);
+    about(r.sag, force * 300.0f64.powi(3) / (3.0 * 205_000.0 * inertia), 0.05);
+    let used = force * 300.0 * 3.0 / inertia / (0.9 * 235.0);
+    about(r.parts[0].used, used, 0.12);
+    // Steel does not creep: only the safety factor is left.
+    about(r.rated.unwrap(), 2.0 / r.parts[0].used * r.allowed.heat / 2.0, 1e-6);
+    assert!(r.sag_at[0] > 145.0 && r.weakest_at[0] < -130.0);
+    let moved = field.moved.iter().map(|m| -m[2]).fold(0.0, f32::max);
+    about(moved.into(), r.sag, 0.05);
+    assert_eq!(yard_model::LoadField::decode(&field.encode()).unwrap(), field);
+}
+
+#[test]
+fn a_shelf_on_two_walls_sags_in_the_middle() {
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "shelf", "material": "birch-plywood", "pos": [0, 0, 100], "shape": {"kind": "box", "size": [800, 300, 15]}}},
+        {"op": "add", "node": {"id": "a", "material": "birch-plywood", "pos": [-392.5, 0, 0], "shape": {"kind": "box", "size": [15, 300, 100]}}},
+        {"op": "add", "node": {"id": "b", "material": "birch-plywood", "pos": [392.5, 0, 0], "shape": {"kind": "box", "size": [15, 300, 100]}}},
+    ]));
+    let r = load(&doc, &pieces, json!({"kg": 30}), strong());
+    // Between a beam that only rests on its ends and one held rigidly, over 770 to 800 mm.
+    let (force, stiff) = (30.0 * 9.81, 7000.0 * 300.0 * 15.0f64.powi(3) / 12.0);
+    let (loose, rigid) = (5.0 * force * 800.0f64.powi(3) / (384.0 * stiff), force * 770.0f64.powi(3) / (384.0 * stiff));
+    assert!(r.sag > rigid && r.sag < loose, "{} not between {rigid} and {loose}", r.sag);
+    assert!(r.sag_at[0].abs() < 30.0);
+    // Picked alone it still rests on just its walls.
+    let board = load(&doc, &pieces, json!({"ids": ["shelf"], "kg": 30}), strong());
+    assert!(board.sag > 0.95 * rigid && board.sag < r.sag, "{} not between {rigid} and {}", board.sag, r.sag);
+    // With one wall gone it hangs out like a diving board.
+    let one: Vec<Piece> = pieces.iter().filter(|p| p.id != "b").cloned().collect();
+    assert!(load(&doc, &one, json!({"ids": ["shelf", "a"], "kg": 10}), strong()).sag > 5.0 * r.sag);
+}
+
+#[test]
+fn a_box_tips_over_its_nearest_edge() {
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "box", "weight": 2, "pos": [0, 0, 0], "shape": {"kind": "box", "size": [100, 60, 200]}}},
+        cube("tray", [20.0, 20.0, 20.0], [0.0, 0.0, 200.0]),
+        {"op": "motion", "motion": {"id": "out", "name": "Out", "ids": ["tray"], "kind": "slide", "axis": [0, -1, 0], "from": 0, "to": 100}},
+        {"op": "set", "id": "tray", "patch": {"weight": 1}},
+    ]));
+    let r = tip(&doc, &pieces, &TipRequest { ids: vec!["box".into()], ..TipRequest::default() }).unwrap();
+    about(r.margin, 30.0, 1e-6);
+    about(r.angle, (30.0f64 / 100.0).atan().to_degrees(), 1e-6);
+    about(r.push, 2.0 * 9.81 * 30.0 / 200.0, 1e-6);
+    // The tray pulled out by 90 moves the centre by 30: right over the edge.
+    let out = |v: f64| tip(&doc, &pieces, &TipRequest { values: Values::from([("out".into(), v)]), ..TipRequest::default() }).unwrap();
+    assert!(out(80.0).margin > 0.0 && out(80.0).toward[1] < -0.99);
+    assert!(out(100.0).margin < 0.0 && out(100.0).push == 0.0);
+}
+
+#[test]
+fn a_test_takes_a_drawer_no_further_than_it_opens() {
+    let (mut doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "box", "weight": 2, "pos": [0, 0, 0], "shape": {"kind": "box", "size": [100, 60, 200]}}},
+        cube("tray", [20.0, 20.0, 20.0], [0.0, 0.0, 200.0]),
+        // Too thin for the tray to overlap it once it is past.
+        cube("card", [40.0, 0.5, 40.0], [0.0, -50.25, 200.0]),
+        {"op": "motion", "motion": {"id": "out", "name": "Out", "ids": ["tray"], "kind": "slide", "axis": [0, -1, 0], "from": 0, "to": 100}},
+    ]));
+    let ask = |doc: &Doc, v: f64| tip(doc, &pieces, &TipRequest { ids: vec!["box".into(), "tray".into()], values: Values::from([("out".into(), v)]), ..TipRequest::default() }).unwrap();
+    let (at, past) = (ask(&doc, 40.0), ask(&doc, 100.0));
+    assert!(at.stopped.is_empty(), "{:?}", at.stopped);
+    let [stop] = &past.stopped[..] else { panic!("{:?}", past.stopped) };
+    assert_eq!((stop.part.as_str(), stop.with.as_str()), ("tray", "card"));
+    about(stop.value, 40.0, 0.005);
+    about(past.margin, at.margin, 0.005);
+    // What overlaps as modelled is taken for joined, and stops nothing.
+    let sunk: Vec<Op> = serde_json::from_value(json!([{"op": "set", "id": "tray", "patch": {"pos": [0, 0, 199]}}])).unwrap();
+    let mut kernel = Kernel::new(std::env::temp_dir());
+    apply(&mut doc, &sunk, &mut |d, id| kernel.bounds(d, id).map_err(|e| Error::Invalid(e.0))).unwrap();
+    let pieces = kernel.pieces(&doc).unwrap();
+    let past = tip(&doc, &pieces, &TipRequest { values: Values::from([("out".into(), 30.0)]), ..TipRequest::default() }).unwrap();
+    assert!(past.stopped.is_empty());
+}
+
+/// Buss et al. 2026 (doi 10.3390/jmmp10010021): ISO 178 bars of PLA with two walls, printed three ways. The plastic's own strength is taken from their solid bars; the hollow ones are foretold. All 30 of them are in `STRENGTH.md`.
+#[test]
+fn hollow_bars_break_where_they_broke_in_the_lab() {
+    let (doc, bar) = scene(json!([{"op": "add", "node": {"id": "bar", "material": "pla", "pos": [20, 0, 0], "shape": {"kind": "box", "size": [40, 10, 4]}}}]));
+    let pla = *Material::find("pla").unwrap();
+    let theirs = Material { strength: 25.6, spread: 0.0, layers: Some(Layers { strength: 18.0, spread: 0.0, ..pla.layers.unwrap() }), ..pla };
+    let mut off = Vec::new();
+    for (up, how, measured) in [
+        (DVec3::Y, Break::Through, [(30, Infill::Even, 25.06), (100, Infill::Even, 43.46)]),
+        (DVec3::Z, Break::Through, [(30, Infill::Triangles, 17.23), (100, Infill::Even, 37.15)]),
+        (DVec3::X, Break::Layers, [(70, Infill::Even, 13.2), (100, Infill::Even, 22.57)]),
+    ] {
+        let pieces: Vec<Piece> = stacked(&bar, up).into_iter().map(|p| Piece { material: theirs, ..p }).collect();
+        for (infill, pattern, strength) in measured {
+            // Half of a bar on supports 64 mm apart: held in the middle, pushed up at its support.
+            let r = load(&doc, &pieces, json!({"kg": 0.05, "at": [32, 0, 0], "toward": [0, 0, 1], "foot": 4, "hold": "left"}), Printing { walls: 2, infill, pattern, side: 0.87, top: 0.4, bottom: 0.4 });
+            let got = 3.0 * 2.0 * r.breaks[0] * 9.81 * 64.0 / (2.0 * 10.0 * 16.0);
+            assert_eq!(r.how, how);
+            off.push(got / strength);
+        }
+    }
+    let mean = off.iter().sum::<f64>() / off.len() as f64;
+    assert!((0.85..1.1).contains(&mean) && off.iter().all(|o| (0.65..1.35).contains(o)), "{off:.2?}");
+}
+
+/// Noor 2026 (doi 10.3390/polym18192321): an L-bracket of PLA on one bolt, one wall and 15 % infill, broke at 280 N.
+/// What bends it is checked against the same bracket worked out line of infill by line of infill, by another program: 3.54 mm at 98.1 N, 0.69 mm when solid.
+#[test]
+fn a_bracket_on_a_bolt_bends_as_its_lines_do() {
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "l", "material": "pla", "shape": {"kind": "extrude", "sketch": {"loops": [{"type": "path", "pts": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 50, "r": 10}, {"x": 60, "y": 50}, {"x": 60, "y": 60}, {"x": 0, "y": 60}]}]}, "h": 40}}},
+        {"op": "add", "node": {"id": "h1", "hole": true, "shape": {"kind": "cylinder", "d": 10, "h": 12}, "rot": [0, 90, 0], "pos": [-1, 20, 20]}},
+        {"op": "add", "node": {"id": "h2", "hole": true, "shape": {"kind": "cylinder", "d": 10, "h": 12}, "rot": [-90, 0, 0], "pos": [40, 49, 20]}},
+        {"op": "group", "ids": ["l", "h1", "h2"], "id": "b"},
+        {"op": "set", "id": "b", "patch": {"rot": [90, 0, 0], "print": {"apart": [0, 0, 0]}}},
+    ]));
+    assert!((pieces[0].bed.unwrap().inverse() * DVec3::Z).distance(DVec3::NEG_Y) < 1e-9);
+    let bolted = |hold: Value, infill| load(&doc, &pieces, json!({"kg": 0.1, "at": [40, -20, 60], "foot": 30, "hold": hold}), Printing { walls: 1, infill, pattern: Infill::Grid, side: 0.42, top: 0.6, bottom: 0.6 });
+    let (sparse, solid) = (bolted(json!("screws"), 15), bolted(json!("screws"), 100));
+    about(100.0 * sparse.sag, 3.54, 0.1);
+    about(100.0 * solid.sag, 0.69, 0.1);
+    assert!(sparse.breaks[1] * 9.81 < 280.0 && sparse.breaks[1] * 9.81 > 50.0, "{:?}", sparse.breaks);
+    // One screw across the load, and all of the weight on it.
+    let [screw] = &sparse.screws[..] else { panic!("{:?}", sparse.screws) };
+    about(screw.side, 0.981, 0.01);
+    assert!(screw.pull > 0.2);
+    // The same hole given as a point, for a model that came as triangles.
+    about(bolted(json!({"near": [[5, -20, 20]]}), 100).sag, solid.sag, 0.2);
+}
+
+#[test]
+fn the_rating_follows_the_use() {
+    let (doc, pieces) = scene(json!([{"op": "add", "node": {"id": "arm", "material": "petg", "pos": [30, 0, 0], "shape": {"kind": "box", "size": [60, 20, 8]}}}]));
+    let ask = |more: Value| {
+        let mut req = json!({"kg": 0.2, "at": [55, 0, 8], "foot": 8, "hold": "left"});
+        req.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        load(&doc, &pieces, req, strong())
+    };
+    let always = ask(json!({}));
+    let kg = always.rated.unwrap();
+    assert!(kg < always.breaks[0] / 5.0);
+    // Another use leaves another share of the strength.
+    let petg = Material::find("petg").unwrap();
+    let share = |lasts, warmth, stakes| petg.allowed(lasts, warmth, stakes).share();
+    let now = share(Lasts::Always, 25.0, Stakes::Normal);
+    about(kg, always.breaks[0] * now, 1e-9);
+    for (other, times) in [
+        (share(Lasts::Moments, 25.0, Stakes::Normal), 4.0),
+        (share(Lasts::Always, 25.0, Stakes::High), 0.5),
+        (share(Lasts::Always, 46.0, Stakes::Normal), 23.0 / 44.0),
+        (share(Lasts::Always, 60.0, Stakes::Normal), 0.0),
+        (share(Lasts::Moments, 80.0, Stakes::Normal), 0.0),
+    ] {
+        assert!((other / now - times).abs() < 1e-9, "{} not {times}", other / now);
+    }
+    // The trial of a day stands for years, and what is rated passes it.
+    let proof = always.proof.unwrap();
+    let day = petg.allowed(Lasts::Hours, 25.0, Stakes::Normal).time;
+    assert!(proof.kg > 0.4 && 0.2 / always.parts[0].used * day > proof.kg);
+    // What is not rated says why.
+    for (more, word) in [(json!({"stakes": "people"}), "Not rated"), (json!({"warmth": 60}), "softens at 69")] {
+        let r = ask(more);
+        assert!(r.rated.is_none() && r.proof.is_none() && r.notes.iter().any(|n| n.contains(word)), "{:?}", r.notes);
+    }
+    // Too warm for PETG, but not for every plastic.
+    assert!({
+        let tries = ask(json!({"warmth": 70})).tries;
+        tries.len() == 2 && tries.iter().all(|t| ["ASA", "PC"].contains(&t.what.as_str()) && t.rated > 0.0)
+    });
+    // Stacked along the arm, the load pulls the layers apart. What it offers instead does as promised.
+    let req = json!({"kg": 0.5, "at": [55, 0, 8], "foot": 8, "hold": "left", "compare": true});
+    let upright = load(&doc, &stacked(&pieces, DVec3::X), req.clone(), strong());
+    assert_eq!(upright.how, Break::Layers);
+    let better = upright.tries.iter().find(|t| t.what.starts_with("Layers")).unwrap();
+    // Of the places tried.
+    let least = |r: LoadResult| r.slipped.map_or(r.rated.unwrap(), |s| s.rated);
+    assert!(better.rated > 1.5 * least(upright.clone()));
+    let mut doc = doc.clone();
+    apply(&mut doc, &better.fix, &mut |_, _| unreachable!()).unwrap();
+    let laid = Kernel::new(std::env::temp_dir()).pieces(&doc).unwrap();
+    about(least(load(&doc, &laid, req, strong())), better.rated, 0.15);
+}
+
+/// A place only a little worse decides too, when the weight asked lies between.
+#[test]
+fn a_weight_that_may_slip_is_not_simply_enough() {
+    let (doc, pieces) = scene(json!([{"op": "add", "node": {"id": "arm", "material": "petg", "pos": [40, 0, 0], "shape": {"kind": "box", "size": [80, 10, 8]}}}]));
+    let ask = |kg: f64| load(&doc, &pieces, json!({"kg": kg, "at": [74, 0, 8], "foot": 8, "hold": "left"}), strong());
+    let r = ask(0.05);
+    let (put, slid) = (r.rated.unwrap(), r.slipped.unwrap().rated);
+    assert!(slid < put && slid > 0.9 * put, "{slid} of {put}");
+    let between = ask((put + slid) / 2.0);
+    assert_eq!((between.verdict(), between.proof), (Verdict::IfItStays, None));
+    let below = ask(0.98 * slid);
+    assert!(below.verdict() == Verdict::Enough && below.proof.is_some());
+    let above = ask(1.02 * put);
+    assert_eq!((above.verdict(), above.proof), (Verdict::Short, None));
+}
+
+/// The long arm reaches further, but the short thin one on the other side is what breaks.
+#[test]
+fn the_weak_arm_is_found_beside_a_longer_one() {
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "post", "material": "petg", "pos": [0, 0, 0], "shape": {"kind": "box", "size": [20, 20, 60]}}},
+        {"op": "add", "node": {"id": "long", "material": "petg", "pos": [-40, 0, 40], "shape": {"kind": "box", "size": [60, 20, 20]}}},
+        {"op": "add", "node": {"id": "thin", "material": "petg", "pos": [27.5, 0, 57], "shape": {"kind": "box", "size": [35, 20, 3]}}},
+    ]));
+    let r = load(&doc, &pieces, json!({"kg": 1, "at": [0, 0, 60], "foot": 10}), strong());
+    let slip = r.slipped.clone().unwrap();
+    assert!(slip.at[0] > 40.0 && slip.rated < 0.2 * r.rated.unwrap(), "{slip:?}");
+    assert_eq!(r.verdict(), Verdict::IfItStays);
+}
+
+#[test]
+fn what_can_not_be_judged_is_refused() {
+    let (doc, pieces) = scene(json!([cube("a", [20.0, 20.0, 20.0], [0.0, 0.0, 0.0])]));
+    let ask = |req: Value| yard_physics::load(&doc, &pieces, &serde_json::from_value(req).unwrap(), &strong()).map(|_| ()).unwrap_err().0;
+    assert!(ask(json!({"hold": "screws"})).contains("no screw holes"));
+    assert!(ask(json!({"kg": 0})).contains("above 0"));
+    assert!(ask(json!({"toward": [0, 0, 0]})).contains("direction"));
+    assert!(ask(json!({"warmth": 900})).contains("warmest"));
+    assert!(serde_json::from_value::<LoadRequest>(json!({"lasts": "forever"})).is_err());
+}

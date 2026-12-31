@@ -1,0 +1,15 @@
+[
+{"op":"param","name":"hook_gap","value":32,"note":"room for what hangs, wall plate to tip"},
+{"op":"param","name":"hook_t","value":8,"note":"thickness of plate and arm"},
+{"op":"param","name":"hook_w","value":20,"note":"width along the wall"},
+{"op":"param","name":"hook_tip","value":18,"note":"how far the tip stands up from the arm"},
+{"op":"param","name":"hook_h","value":90,"note":"height; at least hook_t + hook_tip + 45"},
+{"op":"param","name":"hook_screw","value":4.5,"note":"screw hole: M4 or 4 mm wood screw"},
+{"op":"add","node":{"id":"hook-body","name":"Hook body","shape":{"kind":"extrude","sketch":{"loops":[{"type":"path","pts":[{"x":0,"y":0,"r":1},{"x":"hook_gap + 2*hook_t","y":0,"r":"min(10, hook_t + 2)"},{"x":"hook_gap + 2*hook_t","y":"hook_t + hook_tip","r":"hook_t/2 - 0.1"},{"x":"hook_gap + hook_t","y":"hook_t + hook_tip","r":"hook_t/2 - 0.1"},{"x":"hook_gap + hook_t","y":"hook_t","r":"max(0.5, min(5, hook_gap*0.35, hook_tip - hook_t/2))"},{"x":"hook_t","y":"hook_t","r":"min(8, hook_gap*0.6)"},{"x":"hook_t","y":"hook_h","r":3},{"x":0,"y":"hook_h","r":1}]}]},"h":"hook_w"}}},
+{"op":"add","node":{"id":"hook-s1","name":"Upper screw","hole":true,"shape":{"kind":"cylinder","d":"hook_screw","h":"hook_t + 2"},"rot":[0,90,0],"pos":[-1,"hook_h - 12","hook_w/2"]}},
+{"op":"add","node":{"id":"hook-c1","name":"Upper screw head","hole":true,"shape":{"kind":"cone","d1":"hook_screw","d2":"hook_screw*2.2","h":3},"rot":[0,90,0],"pos":["hook_t - 2.5","hook_h - 12","hook_w/2"]}},
+{"op":"add","node":{"id":"hook-s2","name":"Lower screw","hole":true,"shape":{"kind":"cylinder","d":"hook_screw","h":"hook_t + 2"},"rot":[0,90,0],"pos":[-1,"hook_t + hook_tip + 14","hook_w/2"]}},
+{"op":"add","node":{"id":"hook-c2","name":"Lower screw head","hole":true,"shape":{"kind":"cone","d1":"hook_screw","d2":"hook_screw*2.2","h":3},"rot":[0,90,0],"pos":["hook_t - 2.5","hook_t + hook_tip + 14","hook_w/2"]}},
+{"op":"group","ids":["hook-body","hook-s1","hook-c1","hook-s2","hook-c2"],"id":"hook","name":"Wall hook"},
+{"op":"set","id":"hook","patch":{"rot":[90,0,-90],"pos":["hook_w/2",0,0],"mods":[{"type":"chamfer","d":0.6,"edges":"bottom"}],"print":{"apart":[0,0,0]}}}
+]

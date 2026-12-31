@@ -1,0 +1,17 @@
+[
+{"op":"param","name":"box_w","value":80,"note":"inside, left to right"},
+{"op":"param","name":"box_d","value":50,"note":"inside, front to back"},
+{"op":"param","name":"box_h","value":30,"note":"inside, height"},
+{"op":"param","name":"box_wall","value":2,"note":"walls, floor and lid"},
+{"op":"param","name":"box_r","value":5,"note":"outer corners; at least box_wall + 2.5"},
+{"op":"param","name":"box_fit","value":0.2,"note":"gap per side of the lid: 0.1 tight, 0.2 snug, 0.3 loose"},
+{"op":"add","node":{"id":"box-body","name":"Body","shape":{"kind":"box","size":["box_w + 2*box_wall","box_d + 2*box_wall","box_h + box_wall"],"r":"box_r"},"mods":[{"type":"shell","t":"box_wall","open":"top"},{"type":"chamfer","d":0.6,"edges":"bottom"}]}},
+{"op":"add","node":{"id":"box-notch","name":"Finger notch","hole":true,"shape":{"kind":"box","size":["min(18, box_w/3)","box_wall + 2",4]},"pos":[0,"-(box_d + box_wall)/2","box_h + box_wall - 3"]}},
+{"op":"group","ids":["box-body","box-notch"],"id":"box","name":"Box"},
+{"op":"add","node":{"id":"lid-plate","name":"Plate","shape":{"kind":"box","size":["box_w + 2*box_wall","box_d + 2*box_wall","box_wall"],"r":"box_r"},"mods":[{"type":"chamfer","d":0.6,"edges":"top"}],"pos":[0,0,"box_h + box_wall"]}},
+{"op":"add","node":{"id":"lid-lip","name":"Lip","shape":{"kind":"extrude","sketch":{"loops":[{"type":"rect","at":[0,0],"size":["box_w - 2*box_fit","box_d - 2*box_fit"],"r":"box_r - box_wall - box_fit"},{"type":"rect","at":[0,0],"size":["box_w - 2*box_fit - 3.2","box_d - 2*box_fit - 3.2"],"r":"max(0.4, box_r - box_wall - box_fit - 1.6)"}]},"h":6},"pos":[0,0,"box_h + box_wall - 5"]}},
+{"op":"group","ids":["lid-plate","lid-lip"],"id":"lid","name":"Lid"},
+{"op":"set","id":"lid","patch":{"print":{"apart":[180,0,0]}}},
+{"op":"motion","motion":{"id":"lid-open","name":"Lid","ids":["lid"],"kind":"slide","axis":[0,0,1],"from":0,"to":40}},
+{"op":"add","node":{"id":"box-test","name":"Fit test: rim","print":{"apart":[0,0,0]},"shape":{"kind":"extrude","sketch":{"loops":[{"type":"rect","at":[0,0],"size":["box_w + 2*box_wall","box_d + 2*box_wall"],"r":"box_r"},{"type":"rect","at":[0,0],"size":["box_w","box_d"],"r":"box_r - box_wall"}]},"h":6},"pos":[0,"box_d + 2*box_wall + 15",0]}}
+]

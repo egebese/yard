@@ -1,0 +1,497 @@
+//! What the Simulate tab puts in the 3D view: parts where their motions are pulled to, taking hold of them with the pointer,
+//! and what the tests found. Nothing here reaches the document.
+
+use std::collections::HashSet;
+
+use glam::{DMat4, Mat4, Quat, Vec2, Vec3};
+use leptos::prelude::{GetUntracked, Set, WithUntracked};
+use yard_model::{Doc, Frames, LoadField, LoadRequest, LoadResult, MeshData, MotionKind, Node, Print, TipResult};
+use yard_render::{Line, Look, Overlay, Renderer};
+
+use super::{ACCENT, ACCENT_HI, Drag, Drawn, Engine, WHITE, ease, rgb};
+use crate::store::{Hud, HudField, Side, store};
+
+const CLASH: [f32; 3] = [0.95, 0.33, 0.35];
+const WARN: [f32; 4] = [0.95, 0.71, 0.24, 1.0];
+/// Keys of the loaded shape's meshes on the GPU.
+pub const FIELD: &str = "load:";
+/// Milliseconds the bending takes from unloaded to loaded.
+const BEND: f64 = 700.0;
+
+/// Whether the view shows the scene as the Simulate tab poses it.
+pub fn simulating() -> bool {
+    let s = store();
+    s.side.get_untracked() == Side::Simulate && s.sketch.with_untracked(Option::is_none) && !super::previewing()
+}
+
+fn v3(p: [f64; 3]) -> Vec3 {
+    Vec3::from(p.map(|c| c as f32))
+}
+
+/// The objects that move apart from each other, as the server takes them: scenery that nothing moves is taken apart too.
+fn pieces(doc: &Doc) -> Vec<&Node> {
+    doc.pieces(|n| n.parent.is_none() && n.print == Print::Never && doc.motion_of(&n.id).is_none())
+}
+
+#[derive(Default)]
+pub struct Sim {
+    /// Objects that overlap where the motions are now.
+    clash: HashSet<String>,
+    /// The motion being edited: its axis and travel are drawn.
+    editing: Option<String>,
+    /// The motion whose parts are under the pointer.
+    hot: Option<String>,
+    show: Show,
+}
+
+/// What a test found, in the view.
+#[derive(Default)]
+enum Show {
+    #[default]
+    Nothing,
+    Load(Box<Loaded>),
+    Tip(TipResult),
+    Fall(Falling),
+}
+
+/// The shape a load test bent, coloured by how much of its strength is used.
+struct Loaded {
+    /// The objects it stands in for.
+    ids: Vec<String>,
+    mesh: MeshData,
+    /// Its points without the load, and how far the load moves each.
+    rest: Vec<[f32; 3]>,
+    moved: Vec<[f32; 3]>,
+    /// The points nearest to where the load is and to where it gives way first.
+    load: usize,
+    weakest: usize,
+    toward: Vec3,
+    /// How many times larger than true the bending is shown, and when it began.
+    by: f32,
+    start: f64,
+    /// The mesh on the GPU: how far it is bent, and its key.
+    drawn: Option<(f32, String)>,
+    serial: u32,
+}
+
+/// A recording of things falling.
+struct Falling {
+    /// The objects of its bodies, in their order.
+    ids: Vec<String>,
+    frames: Frames,
+    /// When the clock was last moved on.
+    last: Option<f64>,
+}
+
+impl Falling {
+    fn seconds(&self) -> f64 {
+        self.frames.len().saturating_sub(1) as f64 / self.frames.rate.max(1.0) as f64
+    }
+
+    /// What comes in front of an object's own matrix at `clock`, between the two frames around it.
+    fn pose(&self, id: &str, clock: f64) -> Option<Mat4> {
+        let body = self.ids.iter().position(|b| b == id)?;
+        let at = (clock * self.frames.rate as f64).clamp(0.0, self.frames.len().saturating_sub(1) as f64);
+        let of = |frame: usize| {
+            let p = self.frames.poses.get(frame * self.frames.bodies + body)?;
+            Some((Vec3::new(p[0], p[1], p[2]), Quat::from_xyzw(p[3], p[4], p[5], p[6])))
+        };
+        let ((from, turn), (to, turned)) = (of(at.floor() as usize)?, of(at.ceil() as usize)?);
+        let t = at.fract() as f32;
+        Some(Mat4::from_rotation_translation(turn.slerp(turned, t), from.lerp(to, t)))
+    }
+}
+
+/// Cool to hot for 0 to 1; what is past its strength stays red.
+fn heat(used: f32) -> [u8; 4] {
+    const STOPS: [[f32; 3]; 5] = [[60.0, 108.0, 242.0], [51.0, 191.0, 230.0], [77.0, 204.0, 115.0], [242.0, 204.0, 64.0], [237.0, 64.0, 64.0]];
+    let at = used.clamp(0.0, 1.0) * 4.0;
+    let (a, b) = (STOPS[at.floor() as usize], STOPS[at.ceil() as usize]);
+    let c: [f32; 3] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * at.fract());
+    [c[0] as u8, c[1] as u8, c[2] as u8, 255]
+}
+
+/// 1, 2 or 5 times a power of ten, at most `v`.
+fn round_figure(v: f32) -> f32 {
+    let ten = 10_f32.powf(v.log10().floor());
+    ten * match v / ten {
+        m if m >= 5.0 => 5.0,
+        m if m >= 2.0 => 2.0,
+        _ => 1.0,
+    }
+}
+
+/// A part held by the pointer and taken along its motion.
+pub struct Pull {
+    motion: String,
+    turns: bool,
+    /// The motion's axis where the motions that carry it have it now.
+    axis: Vec3,
+    /// Where the part was taken hold of; for a turn, the point of the axis level with that.
+    centre: Vec3,
+    /// From the axis to where a turning part was taken hold of.
+    arm: Vec3,
+    start: f64,
+    /// How far the pointer has taken it since, before the ends of its travel hold it back.
+    by: f64,
+    range: [f64; 2],
+}
+
+fn line(a: Vec3, b: Vec3, color: [f32; 4], width: f32) -> Line {
+    Line { a, b, color, width, on_top: true }
+}
+
+fn dot(overlay: &mut Overlay, p: Vec3, color: [f32; 4]) {
+    overlay.dots.push((p, 6.0, [0.05, 0.05, 0.05, 1.0]));
+    overlay.dots.push((p, 4.5, color));
+}
+
+impl Engine {
+    /// The scene as the Simulate tab shows it: every piece by itself, where the motions are pulled to or the fall has taken it.
+    pub(super) fn sim_drawn(&self) -> Vec<Drawn> {
+        let s = store();
+        let values = s.pose.get_untracked();
+        let clock = s.clock.get_untracked();
+        let falling = match &self.sim.show {
+            Show::Fall(f) => Some(f),
+            _ => None,
+        };
+        s.peek(|st| {
+            let doc = &st.doc;
+            let mut out = Vec::new();
+            for n in pieces(doc) {
+                let Some((mesh, own)) = self.shown.get(&n.id) else { continue };
+                let motion = doc.motion_of(&n.id);
+                let front = falling.and_then(|f| f.pose(&n.id, clock)).or_else(|| motion.map(|m| doc.carry(&m.id, &values).as_mat4()));
+                let color = rgb(&n.color);
+                out.push(Drawn {
+                    id: n.id.clone(),
+                    mesh: mesh.clone(),
+                    matrix: front.map_or(*own, |front| front * *own),
+                    color: if self.sim.clash.contains(&n.id) { Vec3::from(color).lerp(CLASH.into(), 0.8).to_array() } else { color },
+                    look: if n.hole { Look::Hole } else { Look::Solid },
+                    live: !doc.nodes.iter().any(|lock| lock.locked && doc.is_within(&n.id, &lock.id)),
+                    lit: self.sim.hot.as_ref().is_some_and(|hot| motion.is_some_and(|m| doc.is_carried(&m.id, hot))),
+                });
+            }
+            out
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether the loaded shape is drawn in this object's place.
+    pub(super) fn sim_replaced(&self, id: &str) -> bool {
+        matches!(&self.sim.show, Show::Load(l) if l.ids.iter().any(|i| i == id))
+    }
+
+    /// The key of the loaded shape's mesh on the GPU.
+    pub(super) fn sim_field(&self) -> Option<&str> {
+        match &self.sim.show {
+            Show::Load(l) => l.drawn.as_ref().map(|(_, key)| key.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Puts the loaded shape on the GPU as far bent as it is at `now`.
+    pub(super) fn sim_upload(&mut self, renderer: &mut Renderer, now: f64) {
+        let Show::Load(l) = &mut self.sim.show else { return };
+        let by = l.by * ease(((now - l.start) / BEND).clamp(0.0, 1.0) as f32);
+        if l.drawn.as_ref().is_none_or(|(was, _)| *was != by) {
+            for ((p, rest), moved) in l.mesh.positions.iter_mut().zip(&l.rest).zip(&l.moved) {
+                *p = (Vec3::from(*rest) + Vec3::from(*moved) * by).to_array();
+            }
+            l.serial += 1;
+            let key = format!("{FIELD}{}", l.serial);
+            renderer.retain(|key| !key.starts_with(FIELD));
+            renderer.upload(&key, &l.mesh);
+            l.drawn = Some((by, key));
+        }
+    }
+
+    /// Moves a playback or a bending on; `true` while one runs.
+    pub(super) fn sim_tick(&mut self, now: f64) -> bool {
+        match &mut self.sim.show {
+            Show::Fall(f) => {
+                let s = store();
+                if !s.playing.get_untracked() {
+                    f.last = None;
+                    return false;
+                }
+                let passed = f.last.map_or(0.0, |last| ((now - last) / 1000.0).clamp(0.0, 0.1));
+                f.last = Some(now);
+                let clock = (s.clock.get_untracked() + passed).min(f.seconds());
+                s.clock.set(clock);
+                if clock >= f.seconds() {
+                    s.playing.set(false);
+                }
+                true
+            }
+            Show::Load(l) => now - l.start < BEND,
+            _ => false,
+        }
+    }
+
+    /// The pointer is over the scene with nothing held: shows what it could take hold of.
+    pub(super) fn sim_hover(&mut self, at: Vec2) {
+        let s = store();
+        let placing = s.placing.get_untracked();
+        let id = self.pick(at).map(|(d, _)| d.id);
+        let hot = id.as_ref().filter(|_| !placing).and_then(|id| s.peek(|st| st.doc.motion_of(id).map(|m| m.id.clone())).flatten());
+        self.cursor(if placing {
+            "crosshair"
+        } else if hot.is_some() {
+            "grab"
+        } else {
+            ""
+        });
+        if hot != self.sim.hot {
+            self.sim.hot = hot;
+            self.invalidate();
+        }
+        if s.hover.get_untracked() != id {
+            s.hover.set(id);
+        }
+    }
+
+    pub(super) fn sim_unhover(&mut self) {
+        if self.sim.hot.take().is_some() {
+            self.invalidate();
+        }
+    }
+
+    /// The click that says where a test's weight goes: on the surface under it.
+    pub(super) fn sim_place(&mut self, at: Vec2) {
+        let s = store();
+        if let Some((_, hit)) = self.pick(at) {
+            s.placed.set(Some(hit.point.to_array().map(|c| (c as f64 * 100.0).round() / 100.0)));
+            s.placing.set(false);
+        }
+    }
+
+    /// Takes hold of the part under the pointer, if a motion moves it.
+    pub(super) fn pull_begin(&mut self, id: &str, from: Vec2) {
+        let s = store();
+        let Some((_, hit)) = self.pick(from) else { return };
+        let values = s.pose.get_untracked();
+        let found = s
+            .peek(|st| {
+                let m = st.doc.motion_of(id)?;
+                let range = s.env.with_untracked(|env| m.range(env)).ok()?;
+                // Its axis as modelled, taken along by what carries it.
+                let carried = m.on.as_deref().map_or(DMat4::IDENTITY, |on| st.doc.carry(on, &values)).as_mat4();
+                Some((m.id.clone(), m.kind == MotionKind::Turn, carried.transform_vector3(m.direction().as_vec3()).normalize_or_zero(), carried.transform_point3(v3(m.at)), range))
+            })
+            .flatten();
+        let Some((motion, turns, axis, at, range)) = found else { return };
+        let centre = if turns { at + axis * (hit.point - at).dot(axis) } else { hit.point };
+        let arm = hit.point - centre;
+        // Held on its axis, a turning part gives the pointer nothing to turn it by.
+        if turns && arm.length() < 1.0 {
+            return;
+        }
+        let start = values.get(&motion).copied().unwrap_or(0.0);
+        self.drag = Drag::Pull(Pull { motion, turns, axis, centre, arm, start, by: 0.0, range });
+    }
+
+    /// Takes the held part to where the pointer is now: along its axis for a slide, about it for a turn.
+    pub(super) fn pull(&mut self, p: &mut Pull, at: Vec2, free: bool) {
+        let s = store();
+        let ray = self.camera.ray(at, self.vp);
+        // How far along the line through `point` the pointer is; nowhere when it looks straight down the line.
+        let along = |point: Vec3, dir: Vec3| {
+            let (lean, to) = (dir.dot(ray.dir), point - ray.origin);
+            (1.0 - lean * lean > 1e-4).then(|| (lean * ray.dir.dot(to) - dir.dot(to)) / (1.0 - lean * lean))
+        };
+        if p.turns {
+            let now = Quat::from_axis_angle(p.axis, (p.by as f32).to_radians()) * p.arm;
+            let more = if ray.dir.dot(p.axis).abs() > 0.25 {
+                ray.plane(p.centre, p.axis).map(|to| p.axis.dot(now.cross(to - p.centre)).atan2(now.dot(to - p.centre)))
+            } else {
+                // Seen from the side the turn's plane is a line: the pointer goes along the part's path instead.
+                along(p.centre + now, p.axis.cross(now).normalize_or_zero()).map(|mm| mm / now.length())
+            };
+            p.by += more.unwrap_or(0.0).to_degrees() as f64;
+        } else if let Some(mm) = along(p.centre, p.axis) {
+            p.by = mm as f64;
+        }
+        let step = match s.snap.get_untracked() {
+            snap if free || snap == 0.0 => 0.01,
+            _ if p.turns => 1.0,
+            snap => snap,
+        };
+        let value = (((p.start + p.by) / step).round() * step).clamp(p.range[0], p.range[1]);
+        s.pull(&p.motion, value);
+        let (label, unit) = if p.turns { ("Turn", "°") } else { ("Slide", "mm") };
+        // No field takes keys: the readout only tells.
+        s.hud.set(Some(Hud { x: at.x, y: at.y, fields: vec![HudField { label, value, unit, typed: None }], active: usize::MAX, typing: true }));
+        self.cursor("grabbing");
+    }
+
+    /// Tints what overlaps where the motions are now.
+    pub fn sim_clash(&mut self, ids: HashSet<String>) {
+        if self.sim.clash != ids {
+            self.sim.clash = ids;
+            self.invalidate();
+        }
+    }
+
+    /// Draws the axis and travel of a motion while it is edited.
+    pub fn sim_edit(&mut self, motion: Option<String>) {
+        self.sim.editing = motion;
+        self.invalidate();
+    }
+
+    fn sim_show(&mut self, show: Show) {
+        self.sim.show = show;
+        if let Some(r) = &mut self.renderer {
+            r.retain(|key| !key.starts_with(FIELD));
+        }
+        self.invalidate();
+    }
+
+    /// The tested objects give way to the shape the load bent, coloured by `used`. Answers how many times larger than true the bending reads well.
+    pub fn sim_load(&mut self, field: LoadField, result: &LoadResult, request: &LoadRequest) -> f32 {
+        let LoadField { mut mesh, moved, used } = field;
+        mesh.colors = used.iter().map(|u| heat(*u)).collect();
+        // Feature edges are points of their own, which nothing says how to move.
+        mesh.edges.clear();
+        mesh.edge_ids.clear();
+        let [lo, hi] = mesh.bounds().unwrap_or_default().map(Vec3::from);
+        let most = moved.iter().map(|m| Vec3::from(*m).length()).fold(0.0, f32::max);
+        // Past a thousand times it shows the solver's rounding, not the bending.
+        let auto = if most > 1e-6 { round_figure(((hi - lo).length() * 0.06 / most).clamp(1.0, 1000.0)) } else { 1.0 };
+        let toward = v3(request.toward).normalize_or_zero();
+        let nearest = |to: Vec3| (0..mesh.positions.len()).min_by(|a, b| Vec3::from(mesh.positions[*a]).distance_squared(to).total_cmp(&Vec3::from(mesh.positions[*b]).distance_squared(to))).unwrap_or(0);
+        // A load that is spread is marked in the middle of the side it presses on.
+        let load = nearest(request.at.map_or_else(|| (lo + hi) / 2.0 - toward * ((hi - lo) / 2.0).dot(toward.abs()), v3));
+        let weakest = nearest(v3(result.weakest_at));
+        let loaded = Loaded { ids: result.parts.iter().map(|p| p.id.clone()).collect(), rest: mesh.positions.clone(), mesh, moved, load, weakest, toward, by: auto, start: super::now(), drawn: None, serial: 0 };
+        self.sim_show(Show::Load(Box::new(loaded)));
+        auto
+    }
+
+    /// Bends the loaded shape again, shown `by` times larger than true.
+    pub fn sim_bend(&mut self, by: f32) {
+        if let Show::Load(l) = &mut self.sim.show {
+            l.by = by;
+            l.start = super::now();
+            self.invalidate();
+        }
+    }
+
+    pub fn sim_tip(&mut self, result: TipResult) {
+        self.sim_show(Show::Tip(result));
+    }
+
+    /// Plays a fall: `ids` are the objects of the recording's bodies, in its order. The store's clock says where it is.
+    pub fn sim_fall(&mut self, frames: Frames, ids: Vec<String>) {
+        self.sim_show(Show::Fall(Falling { ids, frames, last: None }));
+    }
+
+    /// Takes what a test found out of the view.
+    pub fn sim_clear(&mut self) {
+        self.sim_show(Show::Nothing);
+    }
+
+    /// The Simulate tab was left: nothing of it stays.
+    pub fn sim_leave(&mut self) {
+        self.sim = Sim::default();
+        self.sim_clear();
+    }
+
+    /// An arrow whose head is turned to the viewer.
+    fn arrow(&self, overlay: &mut Overlay, a: Vec3, b: Vec3, color: [f32; 4]) {
+        let dir = (b - a).normalize_or_zero();
+        let side = dir.cross(self.camera.eye() - b).normalize_or_zero();
+        let head = (self.camera.mm_per_px(b, self.vp) * 11.0).min((b - a).length() * 0.5);
+        overlay.lines.push(line(a, b, color, 2.5));
+        for side in [side, -side] {
+            overlay.lines.push(line(b, b - dir * head + side * head * 0.5, color, 2.5));
+        }
+    }
+
+    pub(super) fn sim_draw(&self, overlay: &mut Overlay) {
+        let s = store();
+        if let Some(p) = s.placed.get_untracked() {
+            dot(overlay, v3(p), ACCENT);
+        }
+        self.motion_draw(overlay);
+        match &self.sim.show {
+            Show::Load(l) => {
+                let (at, weakest) = (Vec3::from(l.mesh.positions[l.load]), Vec3::from(l.mesh.positions[l.weakest]));
+                let reach = self.camera.mm_per_px(at, self.vp) * 56.0;
+                // Onto the surface when it presses, away from it when it pulls.
+                if Vec3::from(l.mesh.normals[l.load]).dot(l.toward) < 0.0 {
+                    self.arrow(overlay, at - l.toward * reach, at, ACCENT);
+                } else {
+                    self.arrow(overlay, at, at + l.toward * reach, ACCENT);
+                }
+                dot(overlay, weakest, WARN);
+            }
+            Show::Tip(t) => {
+                let ground = |x: f64, y: f64| Vec3::new(x as f32, y as f32, t.base_z as f32);
+                for (i, a) in t.base.iter().enumerate() {
+                    let b = t.base[(i + 1) % t.base.len()];
+                    overlay.lines.push(line(ground(a[0], a[1]), ground(b[0], b[1]), WHITE, 2.0));
+                }
+                let centre = v3(t.centre);
+                let foot = ground(t.centre[0], t.centre[1]);
+                let toward = Vec3::new(t.toward[0] as f32, t.toward[1] as f32, 0.0);
+                overlay.lines.push(line(centre, foot, ACCENT_HI, 1.5));
+                // From under the centre of gravity to the edge it tips over.
+                overlay.lines.push(line(foot, foot + toward * t.margin as f32, WARN, 2.5));
+                // The push at the top that tips it.
+                let top = foot + Vec3::Z * t.height as f32;
+                self.arrow(overlay, top, top + toward * self.camera.mm_per_px(top, self.vp) * 56.0, WARN);
+                dot(overlay, foot, ACCENT_HI);
+                dot(overlay, centre, ACCENT);
+            }
+            _ => {}
+        }
+    }
+
+    /// The axis and the travel of the motion being edited.
+    fn motion_draw(&self, overlay: &mut Overlay) {
+        let s = store();
+        let Some(id) = &self.sim.editing else { return };
+        let values = s.pose.get_untracked();
+        let found = s
+            .peek(|st| {
+                let m = st.doc.motion(id)?;
+                let range = s.env.with_untracked(|env| m.range(env)).ok()?;
+                Some((m.clone(), range.map(|v| v as f32), m.on.as_deref().map_or(DMat4::IDENTITY, |on| st.doc.carry(on, &values)).as_mat4()))
+            })
+            .flatten();
+        let Some((m, [from, to], carried)) = found else { return };
+        let axis = carried.transform_vector3(m.direction().as_vec3()).normalize_or_zero();
+        let now = values.get(id).copied().unwrap_or(0.0) as f32;
+        // The middle of what moves, as modelled, and how large it is.
+        let body = self.bounds(&m.ids).map(|[lo, hi]| (carried.transform_point3((lo + hi) / 2.0), (hi - lo).length()));
+        match (m.kind, body) {
+            (MotionKind::Slide, Some((mid, _))) => {
+                self.arrow(overlay, mid + axis * from, mid + axis * to, ACCENT);
+                dot(overlay, mid, WHITE);
+                dot(overlay, mid + axis * now, ACCENT_HI);
+            }
+            (MotionKind::Slide, None) => {}
+            (MotionKind::Turn, body) => {
+                let at = carried.transform_point3(v3(m.at));
+                let (mid, size) = body.unwrap_or((at, 40.0));
+                let centre = at + axis * (mid - at).dot(axis);
+                let arm = Some(mid - centre).filter(|arm| arm.length() > 5.0).unwrap_or_else(|| axis.any_orthonormal_vector() * 20.0);
+                let half = (size / 2.0).max(20.0);
+                self.arrow(overlay, centre - axis * half, centre + axis * half, ACCENT);
+                // The path of the middle from one end of the travel to the other.
+                let point = |degrees: f32| centre + Quat::from_axis_angle(axis, degrees.to_radians()) * arm;
+                let steps = ((to - from) / 6.0).ceil().clamp(1.0, 120.0);
+                for i in 0..steps as usize {
+                    let ends = [i, i + 1].map(|k| point(from + (to - from) * k as f32 / steps));
+                    overlay.lines.push(line(ends[0], ends[1], ACCENT_HI, 1.5));
+                }
+                overlay.lines.push(line(centre, point(0.0), WHITE, 1.0));
+                dot(overlay, at, ACCENT);
+                dot(overlay, point(now), ACCENT_HI);
+            }
+        }
+    }
+}

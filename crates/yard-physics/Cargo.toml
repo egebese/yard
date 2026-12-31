@@ -1,0 +1,15 @@
+[package]
+name = "yard-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+yard-model.workspace = true
+yard-kernel.workspace = true
+glam.workspace = true
+manifold3d.workspace = true
+faer = { version = "0.24", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
+rapier3d-f64 = "0.36"
+serde_json.workspace = true

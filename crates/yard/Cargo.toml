@@ -1,0 +1,40 @@
+[package]
+name = "yard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+yard-model.workspace = true
+yard-printer.workspace = true
+yard-render.workspace = true
+yard-kernel.workspace = true
+yard-physics.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.23"
+rmcp = { version = "3.17", default-features = false, features = ["transport-io", "transport-streamable-http-server"] }
+schemars = "1"
+sha2 = "0.10"
+flate2 = "1"
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+mime_guess = "2"
+percent-encoding = "2"
+png = "0.18"
+pollster = "0.4"
+rust-embed = "8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "process", "time", "fs", "macros"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSURL", "NSString"] }
+
+[dev-dependencies]
+tempfile = "3"

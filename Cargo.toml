@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "ui"]
+default-members = ["crates/yard"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+yard-model = { path = "crates/yard-model" }
+yard-printer = { path = "crates/yard-printer" }
+yard-render = { path = "crates/yard-render" }
+yard-kernel = { path = "crates/yard-kernel" }
+yard-physics = { path = "crates/yard-physics" }
+glam = { version = "0.34", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+manifold3d = "0.5.1"
+
+# The geometry kernel is unusably slow unoptimised; dependencies are always built with optimisations.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The load test's solver is generic code, built with the crate that uses it.
+[profile.dev.package.yard-physics]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

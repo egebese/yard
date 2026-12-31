@@ -1,0 +1,30 @@
+appId: ai.fal.yard
+productName: Yard
+electronDist: node_modules/electron/dist
+files:
+  - out/main/**
+  - out/preload/**
+  - out/renderer/**
+asarUnpack:
+  - node_modules/node-pty/**
+extraResources:
+  - from: ../target/release/yard
+    to: bin/yard
+  - from: vendor/omp
+    to: bin/omp
+  - from: THIRD-PARTY-NOTICES.txt
+    to: THIRD-PARTY-NOTICES.txt
+  - from: out/agent
+    to: agent
+  - from: shell/.zshenv
+    to: shell/.zshenv
+mac:
+  category: public.app-category.graphics-design
+  icon: out/icon.png
+  identity: "-"
+  hardenedRuntime: false
+  # omp keeps its maker's signature.
+  signIgnore: /bin/omp$
+  target:
+    - target: dir
+      arch: [arm64]

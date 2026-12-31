@@ -1,0 +1,22 @@
+[package]
+name = "yard-printer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+yard-model.workspace = true
+serde_json.workspace = true
+anyhow = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+rumqttc = { version = "0.25.1", default-features = false }
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["macros", "net", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+x509-parser = "0.18"
+
+[dev-dependencies]
+rcgen = "0.14"
+tokio = { version = "1", features = ["rt", "test-util"] }

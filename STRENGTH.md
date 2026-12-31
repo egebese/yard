@@ -76,7 +76,7 @@ Creep can be shown in a day with more weight: `proof` is the weight that, borne 
 
 | Checked against | Result |
 | --- | --- |
-| Beams and shelves by hand | Bending within 5 %, stress within 12 % |
+| Beams and shelves by hand | Bending within 5 %, stress within 12 %, on the surface as well |
 | Another program that knows nothing of Yard, every wall and line of infill in place, 0.5 mm bricks: L-bracket on a bolt | 0.71 mm to its 0.69 solid; 3.43 to 3.54 at 15 % grid; same weakest place |
 | The same: wall hook on two screws | 0.167 mm to 0.167 solid; 0.221 to 0.235 at 6 walls 25 %; 0.433 to 0.423 at 2 walls 15 % |
 | 30 kinds of hollow PLA bars, bent to breaking [9]; only the plastic's strength taken from their solid ones | 0.91 of the measured strength on average, 0.68 to 1.25 at the extremes. The skin's 0.72 was chosen on these bars |

@@ -277,8 +277,10 @@ pub struct LoadResult {
     pub allowed: Allowed,
     /// The kg at which it first gives way when loaded for a moment: a poor print of it, and a good one.
     pub breaks: [f64; 2],
+    /// The highest stress in the plastic, in MPa (von Mises), but for right beside what is held: there it only tells how fine the boxes are.
+    pub stress: f64,
     pub how: Break,
-    /// Where that is.
+    /// Where it first gives way.
     pub weakest_at: [f64; 3],
     /// The furthest any point moves, in mm, and where; and how far it will be after its time.
     pub sag: f64,
@@ -292,6 +294,8 @@ pub struct LoadResult {
     pub screws: Vec<Screw>,
     /// The trial that shows it on the real part; only where it is `Verdict::Enough`.
     pub proof: Option<Proof>,
+    /// That trial for each kg asked, whatever the verdict.
+    pub trial: Proof,
     /// How the printed parts were taken to be sliced; `None` when nothing is printed.
     pub printing: Option<Printing>,
     /// What would carry more or less, best first.
@@ -321,6 +325,18 @@ impl LoadResult {
             _ => Verdict::Enough,
         }
     }
+
+    /// The same test with another weight. Everything grows with the weight, so nothing has to be worked out again; `tries` and `notes` stay as they are.
+    pub fn with_weight(&self, kg: f64) -> LoadResult {
+        let by = kg / self.kg;
+        let mut r = self.clone();
+        r.kg = kg;
+        for v in [&mut r.stress, &mut r.sag, &mut r.sag_later].into_iter().chain(r.parts.iter_mut().flat_map(|p| [&mut p.sag, &mut p.used])).chain(r.screws.iter_mut().flat_map(|s| [&mut s.pull, &mut s.side])) {
+            *v *= by;
+        }
+        r.proof = (r.verdict() == Verdict::Enough).then_some(Proof { kg: r.trial.kg * kg, ..r.trial });
+        r
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -338,7 +354,7 @@ pub struct Screw {
 }
 
 /// Hang `kg` on the real part for `hours`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Proof {
     pub kg: f64,
     pub hours: f64,
@@ -371,22 +387,26 @@ pub struct LoadPart {
 /// The surface of what was loaded, in the world, with what the load does to each point of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoadField {
+    /// Its `faces` count through `LoadResult::parts`.
     pub mesh: MeshData,
     /// How far each vertex moves, in mm.
     pub moved: Vec<[f32; 3]>,
     /// Share of a poor print's strength at each vertex: 1 is where it gives way.
     pub used: Vec<f32>,
+    /// Stress in the plastic at each vertex, in MPa (von Mises).
+    pub stress: Vec<f32>,
 }
 
 impl LoadField {
-    /// The mesh as `MeshData::encode` after its length as u32, then `moved` and `used`.
+    /// The mesh as `MeshData::encode` after its length as u32, then `moved`, `used` and `stress`.
     pub fn encode(&self) -> Vec<u8> {
         let mesh = self.mesh.encode();
-        let mut out = Vec::with_capacity(4 + mesh.len() + self.used.len() * 16);
+        let mut out = Vec::with_capacity(4 + mesh.len() + self.used.len() * 20);
         out.extend((mesh.len() as u32).to_le_bytes());
         out.extend(mesh);
         out.extend_from_slice(cast_slice(&self.moved));
         out.extend_from_slice(cast_slice(&self.used));
+        out.extend_from_slice(cast_slice(&self.stress));
         out
     }
 
@@ -395,8 +415,9 @@ impl LoadField {
         let (mesh, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
         let mesh = MeshData::decode(mesh)?;
         let n = mesh.positions.len();
-        let (moved, used) = rest.split_at_checked(n * 12)?;
-        (used.len() == n * 4).then(|| LoadField { mesh, moved: pod_collect_to_vec(moved), used: pod_collect_to_vec(used) })
+        let (moved, rest) = rest.split_at_checked(n * 12)?;
+        let (used, stress) = rest.split_at_checked(n * 4)?;
+        (stress.len() == n * 4).then(|| LoadField { mesh, moved: pod_collect_to_vec(moved), used: pod_collect_to_vec(used), stress: pod_collect_to_vec(stress) })
     }
 }
 

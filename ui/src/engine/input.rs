@@ -211,7 +211,7 @@ impl Engine {
         let at = self.at(ev.client_x() as f64, ev.client_y() as f64);
         let _ = self.canvas.set_pointer_capture(ev.pointer_id());
         let s = store();
-        if self.last.take().is_some() {
+        if self.last.take().is_some() || self.sim_field().is_some() {
             s.hud.set(None);
         }
         let shift = ev.shift_key();
@@ -237,7 +237,12 @@ impl Engine {
                     return;
                 }
                 let transforms = matches!(s.tool.get_untracked(), Tool::Select | Tool::Move | Tool::Rotate | Tool::Size);
-                Drag::Press { at, hit: if transforms { self.pick(at).map(|(d, _)| d.id) } else { None }, shift }
+                let hit = match transforms {
+                    true if simulating() => self.sim_pick(at).map(|(id, ..)| id),
+                    true => self.pick(at).map(|(d, _)| d.id),
+                    false => None,
+                };
+                Drag::Press { at, hit, shift }
             }
             _ => Drag::None,
         };

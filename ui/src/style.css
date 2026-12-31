@@ -746,10 +746,32 @@ form.machine .acts .btn { flex: 0 1 auto; }
 .loads .choice { width: 112px; }
 .loads .choice select { height: 24px; padding-left: 6px; font-size: 12px; }
 .loads .choice .ic { top: 6px; }
-.heat { display: grid; gap: 3px; }
-.heat i { height: 8px; border-radius: 4px; background: linear-gradient(to right, rgb(60 108 242), rgb(51 191 230), rgb(77 204 115), rgb(242 204 64), rgb(237 64 64)); }
-.heat span { display: flex; justify-content: space-between; color: var(--t3); font-size: 11px; }
-.heat b { font-weight: 400; }
+/* What a load test shows in the view, in the corners the model is least in: the scale of its colours at the top, its numbers and its weight above the toolbar. Notes at the top of the view push the scale down. */
+.scale, .loaded { position: absolute; z-index: 5; right: 10px; grid-template-columns: minmax(0, 1fr); gap: 7px; width: 248px; max-width: calc(100% - 20px); }
+.scale { top: 12px; }
+.loaded { bottom: 68px; }
+.centre:has(> .status > .note) .scale { top: 48px; }
+.stage:has(> .status) .scale { top: 86px; }
+/* A view too low for both keeps the scale and the weight. */
+@media (max-height: 560px) { .loaded .facts, .loaded .card-note { display: none; } }
+.scale .seg button { flex: 1 1 auto; padding: 0 5px; }
+.scale-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 3px; font-size: 12px; }
+.scale-head strong { font-weight: 600; }
+.scale-head span { color: var(--t3); font-size: 11px; }
+.scale-bar { height: 8px; margin: -3px 0; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
+.scale-ticks { position: relative; height: 14px; margin: 0 3px; color: var(--t2); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 14px; }
+.scale-ticks span { position: absolute; top: 0; translate: -50% 0; }
+.scale-ticks span:first-child { translate: 0 0; }
+.scale-ticks span:last-child { translate: -100% 0; }
+.scale .card-note b { color: var(--t1); font-weight: 600; }
+.scale .legend.marks, .loaded .facts, .loaded .slider { padding: 0 3px; font-size: 12px; }
+.loaded .facts { font-variant-numeric: tabular-nums; }
+.loaded .facts .ok { color: var(--ok); }
+.loaded .facts .warning { color: var(--warn); }
+.loaded .facts .error { color: var(--error); }
+.loaded .slider { gap: 8px; color: var(--t2); }
+.loaded .slider output { flex-basis: 50px; color: var(--t1); font-weight: 500; font-variant-numeric: tabular-nums; }
+.loaded .card-note { color: var(--t3); font-size: 11px; }
 .legend.marks { justify-content: flex-start; padding: 0; }
 .legend.marks i { border-radius: 50%; }
 .mark-load { background: var(--accent); }

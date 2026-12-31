@@ -1,6 +1,8 @@
 //! The tests of the Simulate tab: a load that bends things, how firmly they stand, and letting them fall.
 //! Each runs on the server and shows what it found in the 3D view; nothing changes in the document.
 
+use std::sync::Arc;
+
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::json;
 use yard_model::{Break, Contact, Ended, FallRequest, FallResult, Frames, Lasts, LoadField, LoadRequest, LoadResult, MATERIALS, MotionKind, Num, Op, Pick, Purpose, Push, SliceChoices, Stakes, TipRequest, TipResult, Try, Verdict};
@@ -22,17 +24,10 @@ enum Test {
 /// What the last test found. Each knows the `State::rev` it was made of.
 #[derive(Clone)]
 enum Outcome {
-    Load(Box<Rated>),
+    /// What it was asked. What it found is in the store, for the 3D view to show too.
+    Load(Box<LoadRequest>),
     Tip(TipResult),
     Fall(FallResult),
-}
-
-/// What a load test found, of what it was asked, and how many times larger than true its bending reads well.
-#[derive(Clone)]
-struct Rated {
-    result: LoadResult,
-    asked: LoadRequest,
-    auto: f32,
 }
 
 /// What a test asks the server.
@@ -110,7 +105,7 @@ fn about(v: f64) -> String {
 }
 
 /// A rating beside the weight it is held against: one that falls short never reads as if it did not.
-fn rating(v: f64, asked: f64) -> String {
+pub fn rating(v: f64, asked: f64) -> String {
     let near = figures(v, f64::round);
     fmt(if v < asked && near >= asked { figures(v, f64::floor) } else { near })
 }
@@ -218,14 +213,23 @@ pub fn Tests() -> impl IntoView {
     let outcome = RwSignal::new(None::<Outcome>);
     let rev = Memo::new(move |_| s.watch(|st| st.rev));
     // The load: its weight, whether it sits on one point, how wide its foot is, the way it presses and what is held.
-    let (kg, on_point, foot) = (RwSignal::new(10.0), RwSignal::new(false), RwSignal::new(60.0));
+    let (kg, on_point, foot) = (s.load_kg, RwSignal::new(false), RwSignal::new(60.0));
     let (toward, hold) = (RwSignal::new("down".to_owned()), RwSignal::new("bottom".to_owned()));
     // How it is used: how long the load stays, the warmest it gets (typed, or one of the places), what is at stake, and what it is printed for.
     let (lasts, warmth, typed, stakes, purpose) = (RwSignal::new(Lasts::default()), RwSignal::new(25.0), RwSignal::new(false), RwSignal::new(Stakes::default()), RwSignal::new(Purpose::Strong));
     let (using, ways) = (RwSignal::new(false), RwSignal::new(false));
     // Another way to make it is being put in place.
     let applying = RwSignal::new(false);
-    let exaggerate = RwSignal::new(true);
+    // Whether the bending is shown larger than true, and how many times larger it reads well under the weight shown.
+    let (exaggerate, auto) = (RwSignal::new(true), RwSignal::new(1.0_f32));
+    // Another weight is shown at once: everything a load does grows with it.
+    Effect::new(move |_| {
+        if let Some(now) = s.load_now.get()
+            && let Some(by) = engine::with(|e| e.sim_weigh(&now))
+        {
+            auto.set(by);
+        }
+    });
     // Tipping: a weight put on it.
     let extra = RwSignal::new(0.0);
     // The fall: how it starts, the shove it gets and how long it is watched.
@@ -234,6 +238,7 @@ pub fn Tests() -> impl IntoView {
     let clear = move || {
         outcome.set(None);
         error.set(None);
+        s.load.set(None);
         s.playing.set(false);
         engine::with(|e| e.sim_clear());
     };
@@ -251,10 +256,16 @@ pub fn Tests() -> impl IntoView {
         }
     });
     // What still has to be said before the test can run: a weight needs its place, a push has one of its own.
-    let missing = move || (pointed.get() && test.get() != Test::Fall && s.placed.with(Option::is_none)).then_some("Say where the weight goes first.");
+    let missing = move || {
+        if test.get() == Test::Load && kg.get() <= 0.0 {
+            Some("Say how heavy it is first.")
+        } else {
+            (pointed.get() && test.get() != Test::Fall && s.placed.with(Option::is_none)).then_some("Say where the weight goes first.")
+        }
+    };
     let run = move || {
         let Some(path) = s.peek(|st| st.path.clone()) else { return };
-        if busy.get_untracked() {
+        if busy.get_untracked() || (test.get_untracked() == Test::Load && kg.get_untracked() <= 0.0) {
             return;
         }
         let (ids, values, at, which) = (s.sel.get_untracked(), s.pose.get_untracked(), s.placed.get_untracked(), test.get_untracked());
@@ -290,11 +301,12 @@ pub fn Tests() -> impl IntoView {
             match answer {
                 Ok(Found::Load(load)) => {
                     let (result, field, request) = *load;
-                    let auto = engine::with(|e| e.sim_load(field, &result, &request)).unwrap_or(1.0);
+                    auto.set(engine::with(|e| e.sim_load(field, &result, &request, s.load_map.get_untracked())).unwrap_or(1.0));
                     exaggerate.set(true);
                     // Other ways to make it are at hand where this one falls short.
                     ways.set(matches!(result.verdict(), Verdict::Short | Verdict::IfItStays));
-                    outcome.set(Some(Outcome::Load(Box::new(Rated { result, asked: request, auto }))));
+                    s.load.set(Some(Arc::new(result)));
+                    outcome.set(Some(Outcome::Load(Box::new(request))));
                 }
                 Ok(Found::Tip(result)) => {
                     engine::with(|e| e.sim_tip(result.clone()));
@@ -402,7 +414,7 @@ pub fn Tests() -> impl IntoView {
     };
     let form = move || match test.get() {
         Test::Load => view! {
-            <Amount label="Weight" unit="kg" value=kg min=0.01 />
+            <Amount label="Weight" unit="kg" value=kg />
             <div class="row">
                 <span class="row-l">"Pressing"</span>
                 <Choice title="The way it presses" options=directions() value=toward on_change=move |v: String| toward.set(v) />
@@ -479,13 +491,14 @@ pub fn Tests() -> impl IntoView {
     };
     let found = move || {
         outcome.get().map(|outcome| match outcome {
-            Outcome::Load(rated) => {
-                let Rated { result: r, asked, auto } = *rated;
+            Outcome::Load(asked) => {
+                // The result under the weight in the field: it follows the field without another test.
+                let Some(r) = s.load_now.get() else { return ().into_any() };
                 let (made_of, weight) = (r.rev, r.kg);
                 let materials: Vec<(String, String)> = MATERIALS.iter().map(|m| (m.id.to_owned(), m.name.to_owned())).collect();
                 let bend = move |on: bool| {
                     exaggerate.set(on);
-                    engine::with(|e| e.sim_bend(if on { auto } else { 1.0 }));
+                    engine::with(|e| e.sim_bend(on));
                 };
                 let percent = |share: f64| format!("{} %", (share * 100.0).round());
                 let held = r.verdict();
@@ -556,9 +569,9 @@ pub fn Tests() -> impl IntoView {
                 if let Some((kg, moves)) = slip_fact {
                     facts.push(("If it slips".to_owned(), format!("rated for {} kg", rating(kg, weight)), Some(format!("If the weight {moves}{to_worst}."))));
                 }
-                facts.push(("Sag".to_owned(), bent(r.sag), None));
+                // How far it bends now is among the numbers in the 3D view.
                 if r.sag_later > r.sag * 1.005 {
-                    facts.push(("Sag in the end".to_owned(), bent(r.sag_later), Some("Plastic under a load that stays goes on bending.".to_owned())));
+                    facts.push(("Bend in the end".to_owned(), bent(r.sag_later), Some("Plastic under a load that stays goes on bending.".to_owned())));
                 }
                 for (i, screw) in r.screws.iter().enumerate() {
                     let which = if r.screws.len() == 1 { "Screw".to_owned() } else { format!("Screw {}", i + 1) };
@@ -669,17 +682,12 @@ pub fn Tests() -> impl IntoView {
                         <dl class="facts">{facts.into_iter().map(|(what, value, more)| view! { <dt>{what}</dt><dd data-tip=more>{value}</dd> }).collect_view()}</dl>
                         {made}
                         {to_print}
-                        <div class="heat" aria-hidden="true"><i></i><span><b>"Unstrained"</b><b>"Gives way"</b></span></div>
-                        <ul class="legend marks">
-                            <li><i class="mark-load"></i>"Load"</li>
-                            <li><i class="mark-weak"></i>"Gives way first"</li>
-                        </ul>
                         <div class="row">
                             <span class="row-l">"Exaggerate"</span>
                             <Segmented label="Exaggerate" options=vec![(false, "Off"), (true, "Auto")] value=exaggerate on_change=bend />
-                            <Key icon=icons::PLAY label="Bend it again" on_click=move |_| bend(exaggerate.get_untracked()) />
+                            <Key icon=icons::PLAY label="Put the weight on again" on_click=move |_| bend(exaggerate.get_untracked()) />
                         </div>
-                        <p class="pane-note">{move || if exaggerate.get() { format!("The bending is shown {} times larger than it is.", fmt(auto as f64)) } else { "The bending is shown as large as it is.".to_owned() }}</p>
+                        <p class="pane-note">{move || if exaggerate.get() { format!("The bending is shown {} times larger than it is.", fmt(auto.get() as f64)) } else { "The bending is shown as large as it is.".to_owned() }}</p>
                         <button type="button" class="btn small block" on:click=move |_| clear()>{icon(icons::SHAPE_BOX)}"Back to the model"</button>
                         <p class="pane-note">"An estimate by Yard's standard: the trial on the real part decides."</p>
                     </div>

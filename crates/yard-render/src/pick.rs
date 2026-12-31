@@ -13,6 +13,7 @@ struct Triangle {
     a: Vec3,
     b: Vec3,
     c: Vec3,
+    index: u32,
     face: u32,
 }
 
@@ -33,7 +34,8 @@ pub struct Hit {
     pub point: Vec3,
     /// World, facing the ray, unit length.
     pub normal: Vec3,
-    /// `MeshData::faces` of the triangle.
+    /// Which of `MeshData::triangles` it is, and its `MeshData::faces`.
+    pub triangle: u32,
     pub face: u32,
 }
 
@@ -42,7 +44,7 @@ impl Pickable {
     pub fn new(mesh: &MeshData) -> Pickable {
         let triangles = mesh.triangles.iter().enumerate().map(|(i, ids)| {
             let [a, b, c] = ids.map(|j| Vec3::from(mesh.positions[j as usize]));
-            Triangle { a, b, c, face: mesh.faces[i] }
+            Triangle { a, b, c, index: i as u32, face: mesh.faces[i] }
         }).collect();
         let mut pick = Self { nodes: Vec::with_capacity(mesh.triangles.len() / 3), triangles };
         if !pick.triangles.is_empty() {
@@ -92,6 +94,7 @@ impl Pickable {
             distance,
             point: ray.origin + ray.dir * distance,
             normal: if normal.dot(ray.dir) > 0.0 { -normal } else { normal },
+            triangle: tri.index,
             face: tri.face,
         })
     }
@@ -236,7 +239,7 @@ mod tests {
             let ray = Ray { origin: vector() * 50.0, dir: vector().normalize() };
             let brute = mesh.triangles.iter().zip(&mesh.faces).filter_map(|(ids, &face)| {
                 let [a, b, c] = ids.map(|i| matrix.transform_point3(mesh.positions[i as usize].into()));
-                Triangle { a, b, c, face }.intersect(ray.origin, ray.dir).map(|d| (d, face))
+                Triangle { a, b, c, index: 0, face }.intersect(ray.origin, ray.dir).map(|d| (d, face))
             }).min_by(|a, b| a.0.total_cmp(&b.0));
             let hit = bvh.hit(&ray, matrix);
             assert_eq!(hit.map(|h| h.face), brute.map(|b| b.1));

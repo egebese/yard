@@ -3,13 +3,15 @@
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
     time::Duration,
 };
 
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use yard_model::{
-    Doc, DrawingOptions, Env, Exported, Feature, Layer, Node, NodeEval, Num, Op, OpResult, OpsRequest, PanelName, Preflight, Print, PrintRecord, Printers, Selection, Sender, Show, SliceChoices, SlicePlan, SliceRequest, Sliced, Slicer, State, Values,
+    Doc, DrawingOptions, Env, Exported, Feature, Layer, LoadResult, Node, NodeEval, Num, Op, OpResult, OpsRequest, PanelName, Preflight, Print, PrintRecord, Printers, Selection, Sender, Show, SliceChoices, SlicePlan, SliceRequest, Sliced, Slicer, State,
+    Values,
 };
 
 use crate::{engine, net};
@@ -235,6 +237,14 @@ pub struct Store {
     /// Seconds into the fall being played back in the 3D view, and whether it runs.
     pub clock: RwSignal<f64>,
     pub playing: RwSignal<bool>,
+    /// What the load test found that the 3D view shows, at the weight it ran with.
+    pub load: RwSignal<Option<Arc<LoadResult>>>,
+    /// The weight of the load test in kg: what the next test asks for, and what a result is shown under.
+    pub load_kg: RwSignal<f64>,
+    /// That result under that weight. No weight shows nothing new: the last one stays.
+    pub load_now: Memo<Option<Arc<LoadResult>>>,
+    /// What the colours of a loaded shape stand for; stays from test to test.
+    pub load_map: RwSignal<engine::Map>,
 }
 
 thread_local! {
@@ -272,6 +282,17 @@ fn serial() -> u32 {
     SERIAL.get()
 }
 
+/// A number to three figures, as a readout has room for: 0.214, 3.9, 12.3, 204.
+pub fn three(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return "0".into();
+    }
+    let place = v.abs().log10().floor() as i32 - 2;
+    let figure = 10_f64.powi(place);
+    let text = format!("{:.*}", (-place).clamp(0, 9) as usize, (v / figure).round() * figure);
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
+}
+
 /// A number as the editor shows it: at most three decimals, none when whole.
 pub fn fmt(v: f64) -> String {
     let r = (v * 1000.0).round() / 1000.0;
@@ -290,6 +311,14 @@ impl Store {
                     let seen = || s.doc.children(None).filter(|n| !n.hidden);
                     seen().any(|n| n.print == Print::Never) && seen().any(|n| n.print != Print::Never)
                 })
+            })
+        });
+        let (load, load_kg) = (RwSignal::new(None::<Arc<LoadResult>>), RwSignal::new(10.0));
+        let load_now = Memo::new(move |shown: Option<&Option<Arc<LoadResult>>>| {
+            let kg = load_kg.get();
+            load.with(|tested| {
+                let tested = tested.as_ref()?;
+                if kg > 0.0 { Some(Arc::new(tested.with_weight(kg))) } else { shown.cloned().flatten().or_else(|| Some(tested.clone())) }
             })
         });
         let s = Store {
@@ -350,6 +379,10 @@ impl Store {
             placed: RwSignal::new(None),
             clock: RwSignal::new(0.0),
             playing: RwSignal::new(false),
+            load,
+            load_kg,
+            load_now,
+            load_map: RwSignal::new(engine::Map::default()),
         };
         STORE.set(Some(s));
         s
@@ -438,6 +471,7 @@ impl Store {
         self.placing.set(false);
         self.placed.set(None);
         self.playing.set(false);
+        self.load.set(None);
     }
 
     /// Shows only what gets printed, or everything again, and frames what is there then: the printed parts are small against what stands around them.

@@ -9,7 +9,7 @@ use faer::sparse::{SparseColMat, Triplet};
 use faer::{Col, Side};
 use glam::{DQuat, DVec3};
 use yard_kernel::{Bore, Piece, Result};
-use yard_model::{Allowed, Doc, Env, Lasts, LoadField, LoadPart, LoadRequest, LoadResult, MATERIALS, Material, MeshData, Op, Pick, Printing, Proof, Screw, Slipped, Stakes, Try, Verdict, euler};
+use yard_model::{Allowed, Doc, Env, Lasts, LoadField, LoadPart, LoadRequest, LoadResult, MATERIALS, Material, MeshData, Op, Pick, Printing, Proof, Screw, Slipped, Stakes, Try, euler};
 
 use crate::grid::{CORNERS, EIGHTHS, Element, Grid, corner};
 use crate::plastic::{Inside, REACH, Stuff, Used};
@@ -68,6 +68,9 @@ struct Model {
     from_above: bool,
 }
 
+/// Something at each node, apart for each part that meets there.
+type Nodal<T> = HashMap<(usize, usize), T>;
+
 /// The nodes held still, and the side that only pushes back: its axis, and whether it is the upper one.
 type Holds = (HashSet<[usize; 3]>, Option<(usize, bool)>);
 
@@ -76,8 +79,9 @@ type Kind = ([i64; 3], usize, u8);
 
 struct Bent {
     shift: Vec<DVec3>,
-    /// At each node, apart for each part that meets there.
-    used: HashMap<(usize, usize), Used>,
+    used: Nodal<Used>,
+    /// MPa in the plastic there: of the skin, where there is one.
+    stress: Nodal<f64>,
     /// The places at the wall, and whether they lean on it.
     leans: Vec<(DVec3, bool)>,
 }
@@ -362,9 +366,9 @@ impl Model {
         if !shift.iter().all(|s| s.is_finite()) {
             return Err(failed());
         }
-        let used = self.used(&shift);
+        let (used, stress) = self.used(&shift);
         let leans = self.wall.iter().zip(leans).map(|(w, on)| (self.grid.point(self.nodes[w.node]), on)).collect();
-        Ok(Bent { shift, used, leans })
+        Ok(Bent { shift, used, stress, leans })
     }
 
     fn factor(&self, leans: &[bool]) -> Result<Llt<usize, f64>> {
@@ -381,7 +385,7 @@ impl Model {
         std::array::from_fn(|k| shift[self.corners[i][k / 3]][k % 3])
     }
 
-    fn used(&self, shift: &[DVec3]) -> HashMap<(usize, usize), Used> {
+    fn used(&self, shift: &[DVec3]) -> (Nodal<Used>, Nodal<f64>) {
         // Skin and infill stretch alike but are stressed apart: each has its own sum at a node, by volume.
         type Sums = [([f64; 6], f64); 2];
         let add = |to: &mut Sums, from: &Sums| {
@@ -390,7 +394,7 @@ impl Model {
                 *weight += w;
             }
         };
-        let mut stress: HashMap<(usize, usize), Sums> = HashMap::new();
+        let mut stress: Nodal<Sums> = HashMap::new();
         for (i, cell) in self.grid.cells.iter().enumerate().filter(|(i, _)| self.reached[*i]) {
             let e = &self.elements[&kind(&self.grid, i)];
             let u = self.moves(i, shift);
@@ -405,7 +409,7 @@ impl Model {
         }
         let at: HashMap<[usize; 3], usize> = self.nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
         let places: Vec<(usize, usize)> = stress.keys().copied().collect();
-        let judge = |(n, piece): (usize, usize)| -> Used {
+        let judge = |(n, piece): (usize, usize)| -> (Used, f64) {
             let stuff = &self.stuffs[piece];
             let mut around = [Sums::default(); 2];
             if stuff.layered() {
@@ -433,12 +437,15 @@ impl Model {
             }
             let own = &stress[&(n, piece)];
             let of = |core: usize| (own[core].1 > 0.0).then(|| stuff.used(&around.map(|a| a[core].0.map(|v| v / a[core].1)), core == 1));
-            [of(0), of(1)].into_iter().flatten().max_by(|a, b| a.0[0].total_cmp(&b.0[0])).unwrap_or_default()
+            let used = [of(0), of(1)].into_iter().flatten().max_by(|a, b| a.0[0].total_cmp(&b.0[0])).unwrap_or_default();
+            let core = (own[0].1 <= 0.0) as usize;
+            let (sum, weight) = around[0][core];
+            (used, stuff.stress(&sum.map(|v| v / weight), core == 1))
         };
         let many = places.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get())).max(1);
         std::thread::scope(|s| {
             let runs: Vec<_> = places.chunks(many).map(|own| s.spawn(|| own.iter().map(|at| (*at, judge(*at))).collect::<Vec<_>>())).collect();
-            runs.into_iter().flat_map(|r| r.join().unwrap_or_default()).collect()
+            runs.into_iter().flat_map(|r| r.join().unwrap_or_default()).map(|(at, (used, stress))| ((at, used), (at, stress))).unzip()
         })
     }
 
@@ -610,6 +617,7 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
     let good = bent.used.iter().filter(|((n, _), _)| model.judged[*n]).map(|(_, (used, _))| used[1]).fold(used[1], f64::max);
     let far = (0..bent.shift.len()).max_by(|a, b| bent.shift[*a].length_squared().total_cmp(&bent.shift[*b].length_squared())).unwrap_or(0);
     let sag = bent.shift[far].length();
+    let stress = bent.stress.iter().filter(|((n, _), _)| model.judged[*n]).map(|(_, s)| *s).fold(0.0, f64::max);
 
     let reached_under = |model: &Model, at: DVec3| -> Vec<usize> { model.under(at, req.foot).into_iter().filter(|i| model.reached[*i]).collect() };
     // Every place tried counts, however little worse: that little may be what is missing.
@@ -670,13 +678,18 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
         Vec::new()
     };
     let creep = made.materials.iter().map(|m| m.creep(req.lasts)).fold(1.0, f64::max);
-    let mut result = LoadResult {
+    // The parts that are listed come first, in that order.
+    let mut order: Vec<usize> = (0..test.parts.len()).collect();
+    order.sort_by_key(|i| listed.iter().position(|(p, ..)| p.id == test.parts[*i].id).unwrap_or(usize::MAX));
+    let field = surface(&test.parts, &order, &model, &bent);
+    let result = LoadResult {
         rev: 0,
         id: String::new(),
         kg: req.kg,
         rated,
         allowed,
         breaks: [req.kg / used[0], req.kg / good],
+        stress,
         how: weakest.how,
         weakest_at: weakest_at.into(),
         sag,
@@ -686,36 +699,33 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
         slipped: slipped.clone().filter(|_| rated.is_some()),
         screws: if matches!(&req.hold, Pick::Named(n) if n == "screws") { model.pulls(&bent, &test.screws) } else { Vec::new() },
         proof: None,
+        trial: Proof { kg: (day(Lasts::Hours) / day(req.lasts)).max(0.75 / allowed.safety), hours: if req.lasts == Lasts::Moments { 0.1 } else { 24.0 } },
         printing: (!layered.is_empty()).then_some(*printing),
         tries,
         notes,
         parts: listed.into_iter().map(|(p, ..)| p).collect(),
     };
-    if result.verdict() == Verdict::Enough {
-        let more = (day(Lasts::Hours) / day(req.lasts)).max(0.75 / allowed.safety);
-        result.proof = Some(Proof { kg: req.kg * more, hours: if req.lasts == Lasts::Moments { 0.1 } else { 24.0 } });
-    }
-    let field = surface(&test.parts, &model, &bent);
-    Ok((result, field))
+    Ok((result.with_weight(req.kg), field))
 }
 
 /// The parts' own surfaces, cut finely enough to bend, with what the nearest boxes say.
-fn surface(parts: &[&Piece], model: &Model, bent: &Bent) -> LoadField {
+fn surface(parts: &[&Piece], order: &[usize], model: &Model, bent: &Bent) -> LoadField {
     let step = model.step;
     let area: f64 = parts.iter().map(|p| p.solid.surface_area()).sum();
     let length = (area / 15_000.0).sqrt().max(step);
     let mut out = LoadField::default();
-    for (i, p) in parts.iter().enumerate() {
-        let mesh = yard_kernel::display_mesh(&p.solid.refine_to_length(length));
+    for (nth, i) in order.iter().copied().enumerate() {
+        let mesh = yard_kernel::display_mesh(&parts[i].solid.refine_to_length(length));
         let from = out.mesh.positions.len() as u32;
         for (at, normal) in mesh.positions.iter().zip(&mesh.normals) {
             // A little inside, so a point on the skin finds its own box.
             let inside = DVec3::from(at.map(f64::from)) - DVec3::from(normal.map(f64::from)) * (0.2 * step);
-            let (moved, used) = sample(model, &bent.shift, inside, |n| bent.used.get(&(n, i)).map(|(used, _)| used[0]));
+            let (moved, [used, stress]) = sample(model, &bent.shift, inside, |n| Some([bent.used.get(&(n, i))?.0[0], bent.stress[&(n, i)]]));
             out.moved.push(moved.as_vec3().into());
             out.used.push(used as f32);
+            out.stress.push(stress as f32);
         }
-        out.mesh.faces.extend(vec![i as u32; mesh.triangles.len()]);
+        out.mesh.faces.extend(vec![nth as u32; mesh.triangles.len()]);
         out.mesh.triangles.extend(mesh.triangles.iter().map(|t| t.map(|v| v + from)));
         out.mesh.positions.extend(mesh.positions);
         out.mesh.normals.extend(mesh.normals);
@@ -724,8 +734,8 @@ fn surface(parts: &[&Piece], model: &Model, bent: &Bent) -> LoadField {
     out
 }
 
-/// Displacement and share of strength at a point, from the filled box around or nearest to it.
-fn sample(Model { grid, corners, reached, .. }: &Model, shift: &[DVec3], p: DVec3, share: impl Fn(usize) -> Option<f64>) -> (DVec3, f64) {
+/// Displacement at a point and what `of` says of the nodes around it, from the filled box around or nearest to it.
+fn sample(Model { grid, corners, reached, .. }: &Model, shift: &[DVec3], p: DVec3, of: impl Fn(usize) -> Option<[f64; 2]>) -> (DVec3, [f64; 2]) {
     let count = Grid::counts(&grid.lines);
     let home: [usize; 3] = std::array::from_fn(|i| grid.lines[i].partition_point(|l| *l <= p[i]).saturating_sub(1).min(count[i] - 1));
     let mut best: Option<(f64, usize)> = None;
@@ -747,17 +757,17 @@ fn sample(Model { grid, corners, reached, .. }: &Model, shift: &[DVec3], p: DVec
             break;
         }
     }
-    let Some((_, c)) = best else { return (DVec3::ZERO, 0.0) };
+    let Some((_, c)) = best else { return (DVec3::ZERO, [0.0; 2]) };
     let at = grid.cells[c].at;
     let f = ((p - grid.point(at)) / grid.size(at)).clamp(DVec3::ZERO, DVec3::ONE);
-    let (mut moved, mut used, mut known) = (DVec3::ZERO, 0.0, 0.0);
+    let (mut moved, mut sums, mut known) = (DVec3::ZERO, [0.0; 2], 0.0);
     for (n, node) in corners[c].iter().enumerate() {
         let w: f64 = (0..3).map(|i| if n >> i & 1 == 1 { f[i] } else { 1.0 - f[i] }).product();
         moved += shift[*node] * w;
-        if let Some(s) = share(*node) {
-            used += s * w;
+        if let Some(values) = of(*node) {
+            sums.iter_mut().zip(values).for_each(|(sum, v)| *sum += v * w);
             known += w;
         }
     }
-    (moved, if known > 0.0 { used / known } else { 0.0 })
+    (moved, if known > 0.0 { sums.map(|s| s / known) } else { sums })
 }

@@ -3,12 +3,12 @@
 A parametric 3D editor for printable parts with an AI agent beside it, in one macOS app.
 You drag, draw and type dimensions; the agent edits the same document through Yard's MCP server or the `yard` command. Both see every change live and share one undo history.
 
-![A wall hook in Yard's editor after a load test: rated for 2.9 kg where the weight hangs, 1.7 kg if it slips to the tip](docs/load.webp)
+![The stress in a wall hook under 10 kg in Yard's editor, red at the bend: it is rated for 2.9 kg where the weight hangs, 1.7 kg if it slips to the tip](docs/load.webp)
 
 - **Exact CAD** (OpenCASCADE): primitives, sketches, extrude, revolve, sweep, loft, threads, text, holes, fillets, chamfers, shells, patterns, parameters and formulas. STEP in and out.
 - **Meshes** (Manifold): STL, OBJ, 3MF and GLB, repaired into solids and combined with CAD bodies.
 - **Simulate**: drawers, lids and arms move by hand or by themselves and stop at what they hit; tipping and fall tests.
-- **Strength**: rates what a part may carry in its use, from layer direction, walls, infill, filament, time, warmth and stakes, by [a standard with sources](STRENGTH.md), and names the trial to do on the real part. It is an estimate, and never meant for anything a person's safety hangs on.
+- **Strength**: rates what a part may carry in its use, from layer direction, walls, infill, filament, time, warmth and stakes, by [a standard with sources](STRENGTH.md), and names the trial to do on the real part. Stress (MPa), strength used and bending show on the part with lines of equal value, and follow the weight as you change it. It is an estimate, and never meant for anything a person's safety hangs on.
 - **Print check**: bed, walls, overhangs, floating or unjoined parts, overlaps, weight, with one-click fixes.
 - **Slicing**: G-code for Bambu Lab printers through Bambu Studio's command line, with time, weight and a layer preview.
 - **To the printer**: compares a slice with what is loaded, hands it to Bambu Connect or Bambu Studio, follows the print over the local network and keeps a record. Yard only reads the printer; Print is pressed in Bambu's app.

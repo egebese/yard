@@ -14,7 +14,7 @@ pub use camera::{Camera, Ray};
 pub use gizmo::{Drag, Gizmo, GizmoMode, Handle};
 pub use pick::{Hit, Pickable, edge_near};
 pub use place::{Place, Staged};
-pub use renderer::{Renderer, feature_color};
+pub use renderer::{RAMP, Renderer, feature_color, ramp};
 
 use glam::{Mat4, Vec2, Vec3};
 

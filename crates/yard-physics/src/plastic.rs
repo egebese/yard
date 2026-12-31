@@ -126,6 +126,11 @@ impl Stuff {
         [&self.solid, &self.core].map(|d| std::array::from_fn(|i| (0..6).map(|j| d[i][j] * strain[j]).sum()))
     }
 
+    /// MPa in the plastic itself, from the mean stress of the skin or of the infill as if that were spread over the whole.
+    pub fn stress(&self, mean: &[f64; 6], core: bool) -> f64 {
+        equivalent(mean) / if core { self.density } else { 1.0 }
+    }
+
     /// `around` a point: the mean stress within `REACH[0]` and within `REACH[1]` of it.
     pub fn used(&self, around: &[[f64; 6]; 2], core: bool) -> Used {
         let Some(pattern) = self.pattern else {

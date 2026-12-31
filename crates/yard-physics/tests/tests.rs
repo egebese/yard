@@ -105,6 +105,11 @@ fn a_beam_bends_as_the_textbook_says() {
     assert!(r.sag_at[0] > 145.0 && r.weakest_at[0] < -130.0);
     let moved = field.moved.iter().map(|m| -m[2]).fold(0.0, f32::max);
     about(moved.into(), r.sag, 0.05);
+    let bends = force * 300.0 * 3.0 / inertia;
+    about(r.stress, bends, 0.12);
+    // On the surface it is there too: most at the wall, half as much half way out.
+    let half = field.mesh.positions.iter().zip(&field.stress).filter(|(p, _)| p[0].abs() < 3.0 && p[2] > 5.9).map(|(_, s)| *s).fold(0.0, f32::max);
+    about(half.into(), bends / 2.0, 0.12);
     assert_eq!(yard_model::LoadField::decode(&field.encode()).unwrap(), field);
 }
 
@@ -303,6 +308,27 @@ fn the_weak_arm_is_found_beside_a_longer_one() {
     let slip = r.slipped.clone().unwrap();
     assert!(slip.at[0] > 40.0 && slip.rated < 0.2 * r.rated.unwrap(), "{slip:?}");
     assert_eq!(r.verdict(), Verdict::IfItStays);
+}
+
+/// Held by screws it leans on the wall, which only pushes: still everything grows with the weight.
+#[test]
+fn another_weight_needs_no_other_test() {
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "plate", "material": "petg", "pos": [0, 0, 0], "shape": {"kind": "box", "size": [30, 8, 80]}}},
+        {"op": "add", "node": {"id": "arm", "material": "petg", "pos": [0, -22, 0], "shape": {"kind": "box", "size": [30, 40, 8]}}},
+        {"op": "add", "node": {"id": "up", "hole": true, "pos": [0, 0, 65], "rot": [90, 0, 0], "shape": {"kind": "cylinder", "d": 5, "h": 40}}},
+        {"op": "add", "node": {"id": "low", "hole": true, "pos": [0, 0, 35], "rot": [90, 0, 0], "shape": {"kind": "cylinder", "d": 5, "h": 40}}},
+        {"op": "group", "ids": ["plate", "arm", "up", "low"], "id": "all"},
+    ]));
+    let ask = |kg: f64| load(&doc, &pieces, json!({"kg": kg, "at": [0, -20, 8], "foot": 10, "hold": "screws"}), strong());
+    let one = ask(1.0);
+    for kg in [0.98 * one.slipped.as_ref().unwrap().rated, 1.5 * one.rated.unwrap()] {
+        let (own, scaled) = (ask(kg), one.with_weight(kg));
+        assert_eq!((own.verdict(), own.proof.is_some()), (scaled.verdict(), scaled.proof.is_some()));
+        for (a, b) in [(own.stress, scaled.stress), (own.sag, scaled.sag), (own.parts[0].used, scaled.parts[0].used), (own.screws[0].side, scaled.screws[0].side)] {
+            about(a, b, 1e-6);
+        }
+    }
 }
 
 #[test]

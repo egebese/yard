@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use glam::{DMat4, Mat4, Quat, Vec2, Vec3};
 use leptos::prelude::{GetUntracked, Set, WithUntracked};
 use yard_model::{Doc, Frames, LoadField, LoadRequest, LoadResult, MeshData, MotionKind, Node, Print, TipResult};
-use yard_render::{Line, Look, Overlay, Renderer};
+use yard_render::{Line, Look, Overlay, Pickable, Ray, Renderer, ramp};
 
 use super::{ACCENT, ACCENT_HI, Drag, Drawn, Engine, WHITE, ease, rgb};
 use crate::store::{Hud, HudField, Side, store};
@@ -54,7 +54,43 @@ enum Show {
     Fall(Falling),
 }
 
-/// The shape a load test bent, coloured by how much of its strength is used.
+/// What the colours of a loaded shape stand for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Map {
+    /// Stress in the plastic, MPa.
+    #[default]
+    Stress,
+    /// How much of a poor print's strength is used, %.
+    Strength,
+    /// How far each point moves, mm.
+    Bending,
+    /// The parts in their own colours.
+    Plain,
+}
+
+impl Map {
+    /// The top of the scale, in the map's own unit. It stays where the test put it, so that another weight shows against it.
+    pub fn top(self, tested: &LoadResult) -> f64 {
+        match self {
+            Map::Stress => round_up(tested.stress),
+            Map::Bending => round_up(tested.sag),
+            Map::Strength | Map::Plain => 100.0,
+        }
+    }
+}
+
+fn three_figures(v: f32) -> f64 {
+    format!("{v:.2e}").parse().unwrap_or(0.0)
+}
+
+/// The next figure up that a scale reads well with.
+fn round_up(v: f64) -> f64 {
+    let v = v.max(1e-6);
+    let ten = 10_f64.powf(v.log10().floor());
+    ten * [1.0, 1.2, 1.6, 2.0, 2.4, 3.0, 4.0, 5.0, 6.0, 8.0].into_iter().find(|m| v <= m * ten * 1.001).unwrap_or(10.0)
+}
+
+/// The shape a load test bent, in the colours of a map.
 struct Loaded {
     /// The objects it stands in for.
     ids: Vec<String>,
@@ -62,16 +98,84 @@ struct Loaded {
     /// Its points without the load, and how far the load moves each.
     rest: Vec<[f32; 3]>,
     moved: Vec<[f32; 3]>,
+    used: Vec<f32>,
+    stress: Vec<f32>,
+    map: Map,
+    /// What the map shows at each point, as a share of the most there is, and that most: at the tested weight, in the map's unit.
+    values: Vec<f32>,
+    most: f32,
+    tested: LoadResult,
+    /// The same for the weight shown.
+    now: LoadResult,
     /// The points nearest to where the load is and to where it gives way first.
     load: usize,
     weakest: usize,
     toward: Vec3,
-    /// How many times larger than true the bending is shown, and when it began.
-    by: f32,
+    /// Whether the bending is shown larger than true, by how much at most for it to read well at the tested weight, and when it began.
+    larger: bool,
+    room: f32,
     start: f64,
-    /// The mesh on the GPU: how far it is bent, and its key.
-    drawn: Option<(f32, String)>,
+    /// The mesh on the GPU: how far it is bent, whether it stands in a place, and its key.
+    drawn: Option<(f32, bool, String)>,
     serial: u32,
+    /// The shape as it is drawn, for the pointer.
+    pickable: Option<Pickable>,
+}
+
+impl Loaded {
+    /// The weight shown as a share of the tested one.
+    fn share(&self) -> f32 {
+        (self.now.kg / self.tested.kg) as f32
+    }
+
+    /// How many times larger than true the bending reads well.
+    fn auto(&self) -> f32 {
+        round_figure((self.room / self.share().max(1.0)).clamp(1.0, 1000.0))
+    }
+
+    /// Takes the values of its map.
+    fn chart(&mut self) {
+        let raw: Vec<f32> = match self.map {
+            Map::Stress => self.stress.clone(),
+            Map::Strength => self.used.iter().map(|u| u * 100.0).collect(),
+            Map::Bending => self.moved.iter().map(|m| Vec3::from(*m).length()).collect(),
+            Map::Plain => Vec::new(),
+        };
+        self.most = raw.iter().copied().fold(1e-9, f32::max);
+        self.values = raw.into_iter().map(|v| v / self.most).collect();
+        self.drawn = None;
+    }
+
+    /// Where a ray meets the shape as it is drawn: how far along, the object, that point as modelled, and what the map says there.
+    fn touch(&mut self, ray: &Ray, clip: Option<(Vec3, f32)>) -> Option<(f32, String, Vec3, Option<f32>)> {
+        let hit = self.pickable.get_or_insert_with(|| Pickable::new(&self.mesh)).hit(ray, Mat4::IDENTITY)?;
+        if clip.is_some_and(|(n, at)| n.dot(hit.point) > at) {
+            return None;
+        }
+        let corners = self.mesh.triangles[hit.triangle as usize].map(|v| v as usize);
+        let [a, b, c] = corners.map(|v| Vec3::from(self.mesh.positions[v]));
+        // Each corner counts by the share of the triangle across from it.
+        let whole = (b - a).cross(c - a);
+        let share = |p: Vec3, q: Vec3| (p - hit.point).cross(q - hit.point).dot(whole) / whole.length_squared().max(1e-12);
+        let shares = [share(b, c), share(c, a), share(a, b)];
+        let rest = corners.iter().zip(shares).map(|(v, s)| Vec3::from(self.rest[*v]) * s).sum();
+        let value = (self.map != Map::Plain).then(|| corners.iter().zip(shares).map(|(v, s)| self.values[*v] * s).sum::<f32>() * self.most * self.share());
+        Some((hit.distance, self.ids.get(hit.face as usize)?.clone(), rest, value))
+    }
+
+    /// The colours of the parts themselves.
+    fn own(&self) -> Vec<[u8; 4]> {
+        let colors: Vec<[u8; 4]> = store()
+            .peek(|st| self.ids.iter().map(|id| rgb(st.doc.node(id).map_or("", |n| &n.color))).map(|c| [c[0], c[1], c[2], 1.0].map(|v| (v * 255.0) as u8)).collect())
+            .unwrap_or_default();
+        let mut out = vec![[201, 204, 209, 255]; self.rest.len()];
+        for (t, part) in self.mesh.triangles.iter().zip(&self.mesh.faces) {
+            if let Some(color) = colors.get(*part as usize) {
+                t.iter().for_each(|v| out[*v as usize] = *color);
+            }
+        }
+        out
+    }
 }
 
 /// A recording of things falling.
@@ -102,13 +206,8 @@ impl Falling {
     }
 }
 
-/// Cool to hot for 0 to 1; what is past its strength stays red.
-fn heat(used: f32) -> [u8; 4] {
-    const STOPS: [[f32; 3]; 5] = [[60.0, 108.0, 242.0], [51.0, 191.0, 230.0], [77.0, 204.0, 115.0], [242.0, 204.0, 64.0], [237.0, 64.0, 64.0]];
-    let at = used.clamp(0.0, 1.0) * 4.0;
-    let (a, b) = (STOPS[at.floor() as usize], STOPS[at.ceil() as usize]);
-    let c: [f32; 3] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * at.fract());
-    [c[0] as u8, c[1] as u8, c[2] as u8, 255]
+fn nearest(points: &[[f32; 3]], to: Vec3) -> usize {
+    (0..points.len()).min_by(|a, b| Vec3::from(points[*a]).distance_squared(to).total_cmp(&Vec3::from(points[*b]).distance_squared(to))).unwrap_or(0)
 }
 
 /// 1, 2 or 5 times a power of ten, at most `v`.
@@ -187,24 +286,38 @@ impl Engine {
     /// The key of the loaded shape's mesh on the GPU.
     pub(super) fn sim_field(&self) -> Option<&str> {
         match &self.sim.show {
-            Show::Load(l) => l.drawn.as_ref().map(|(_, key)| key.as_str()),
+            Show::Load(l) => l.drawn.as_ref().map(|(.., key)| key.as_str()),
             _ => None,
         }
     }
 
-    /// Puts the loaded shape on the GPU as far bent as it is at `now`.
-    pub(super) fn sim_upload(&mut self, renderer: &mut Renderer, now: f64) {
+    /// Puts the loaded shape on the GPU as far bent as it is at `now`; in a place it is lit like everything there, without lines.
+    pub(super) fn sim_upload(&mut self, renderer: &mut Renderer, now: f64, placed: bool) {
         let Show::Load(l) = &mut self.sim.show else { return };
-        let by = l.by * ease(((now - l.start) / BEND).clamp(0.0, 1.0) as f32);
-        if l.drawn.as_ref().is_none_or(|(was, _)| *was != by) {
+        // The colours come up with the bending, as the weight comes on.
+        let on = l.share() * ease(((now - l.start) / BEND).clamp(0.0, 1.0) as f32);
+        let by = on * if l.larger { l.auto() } else { 1.0 };
+        let tone = on * l.most / l.map.top(&l.tested) as f32;
+        if l.drawn.as_ref().is_none_or(|(was, stood, _)| *was != by || *stood != placed) {
             for ((p, rest), moved) in l.mesh.positions.iter_mut().zip(&l.rest).zip(&l.moved) {
                 *p = (Vec3::from(*rest) + Vec3::from(*moved) * by).to_array();
             }
+            l.pickable = None;
             l.serial += 1;
             let key = format!("{FIELD}{}", l.serial);
             renderer.retain(|key| !key.starts_with(FIELD));
-            renderer.upload(&key, &l.mesh);
-            l.drawn = Some((by, key));
+            if l.map == Map::Plain || placed {
+                l.mesh.colors = if l.map == Map::Plain { l.own() } else { l.values.iter().map(|v| ramp(v * tone)).collect() };
+                renderer.upload(&key, &l.mesh);
+            } else {
+                renderer.upload_field(&key, &mut l.mesh, &l.values);
+            }
+            l.drawn = Some((by, placed, key));
+        }
+        if let Some((_, false, key)) = &l.drawn
+            && l.map != Map::Plain
+        {
+            renderer.tone_field(key, tone);
         }
     }
 
@@ -231,11 +344,32 @@ impl Engine {
         }
     }
 
+    /// The object under the pointer as this tab shows it, the point of it as modelled, and what the map of a loaded shape says there.
+    pub(super) fn sim_pick(&mut self, at: Vec2) -> Option<(String, Vec3, Option<f32>)> {
+        let (ray, clip) = (self.camera.ray(at, self.vp), self.clip());
+        let (loaded, ids) = match &mut self.sim.show {
+            Show::Load(l) => (l.touch(&ray, clip), l.ids.clone()),
+            _ => (None, Vec::new()),
+        };
+        let other = self.pick_of(at, |id| !ids.iter().any(|i| i == id)).map(|(d, hit)| (hit.distance, d.id, hit.point, None));
+        loaded.into_iter().chain(other).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id, point, value)| (id, point, value))
+    }
+
     /// The pointer is over the scene with nothing held: shows what it could take hold of.
     pub(super) fn sim_hover(&mut self, at: Vec2) {
         let s = store();
         let placing = s.placing.get_untracked();
-        let id = self.pick(at).map(|(d, _)| d.id);
+        let hit = self.sim_pick(at);
+        if let Show::Load(l) = &self.sim.show {
+            let value = hit.as_ref().and_then(|(.., value)| *value).filter(|_| !placing);
+            let (label, unit) = match l.map {
+                Map::Stress => ("Stress", "MPa"),
+                Map::Strength => ("Strength used", "%"),
+                _ => ("Bends", "mm"),
+            };
+            s.hud.set(value.map(|value| Hud { x: at.x, y: at.y, fields: vec![HudField { label, value: three_figures(value), unit, typed: None }], active: usize::MAX, typing: true }));
+        }
+        let id = hit.map(|(id, ..)| id);
         let hot = id.as_ref().filter(|_| !placing).and_then(|id| s.peek(|st| st.doc.motion_of(id).map(|m| m.id.clone())).flatten());
         self.cursor(if placing {
             "crosshair"
@@ -254,6 +388,9 @@ impl Engine {
     }
 
     pub(super) fn sim_unhover(&mut self) {
+        if matches!(self.sim.show, Show::Load(_)) {
+            store().hud.set(None);
+        }
         if self.sim.hot.take().is_some() {
             self.invalidate();
         }
@@ -262,8 +399,8 @@ impl Engine {
     /// The click that says where a test's weight goes: on the surface under it.
     pub(super) fn sim_place(&mut self, at: Vec2) {
         let s = store();
-        if let Some((_, hit)) = self.pick(at) {
-            s.placed.set(Some(hit.point.to_array().map(|c| (c as f64 * 100.0).round() / 100.0)));
+        if let Some((_, point, _)) = self.sim_pick(at) {
+            s.placed.set(Some(point.to_array().map(|c| (c as f64 * 100.0).round() / 100.0)));
             s.placing.set(false);
         }
     }
@@ -342,6 +479,7 @@ impl Engine {
     }
 
     fn sim_show(&mut self, show: Show) {
+        self.sim_unhover();
         self.sim.show = show;
         if let Some(r) = &mut self.renderer {
             r.retain(|key| !key.starts_with(FIELD));
@@ -349,31 +487,73 @@ impl Engine {
         self.invalidate();
     }
 
-    /// The tested objects give way to the shape the load bent, coloured by `used`. Answers how many times larger than true the bending reads well.
-    pub fn sim_load(&mut self, field: LoadField, result: &LoadResult, request: &LoadRequest) -> f32 {
-        let LoadField { mut mesh, moved, used } = field;
-        mesh.colors = used.iter().map(|u| heat(*u)).collect();
+    /// The tested objects give way to the shape the load bent, in the colours of `map`. Answers how many times larger than true the bending reads well.
+    pub fn sim_load(&mut self, field: LoadField, result: &LoadResult, request: &LoadRequest, map: Map) -> f32 {
+        let LoadField { mut mesh, moved, used, stress } = field;
         // Feature edges are points of their own, which nothing says how to move.
         mesh.edges.clear();
         mesh.edge_ids.clear();
         let [lo, hi] = mesh.bounds().unwrap_or_default().map(Vec3::from);
         let most = moved.iter().map(|m| Vec3::from(*m).length()).fold(0.0, f32::max);
-        // Past a thousand times it shows the solver's rounding, not the bending.
-        let auto = if most > 1e-6 { round_figure(((hi - lo).length() * 0.06 / most).clamp(1.0, 1000.0)) } else { 1.0 };
+        // Next to no bending is the solver's rounding.
+        let room = if most > 1e-6 { (hi - lo).length() * 0.06 / most } else { 1.0 };
         let toward = v3(request.toward).normalize_or_zero();
-        let nearest = |to: Vec3| (0..mesh.positions.len()).min_by(|a, b| Vec3::from(mesh.positions[*a]).distance_squared(to).total_cmp(&Vec3::from(mesh.positions[*b]).distance_squared(to))).unwrap_or(0);
+        let nearest = |to: Vec3| nearest(&mesh.positions, to);
         // A load that is spread is marked in the middle of the side it presses on.
         let load = nearest(request.at.map_or_else(|| (lo + hi) / 2.0 - toward * ((hi - lo) / 2.0).dot(toward.abs()), v3));
         let weakest = nearest(v3(result.weakest_at));
-        let loaded = Loaded { ids: result.parts.iter().map(|p| p.id.clone()).collect(), rest: mesh.positions.clone(), mesh, moved, load, weakest, toward, by: auto, start: super::now(), drawn: None, serial: 0 };
+        let mut loaded = Loaded {
+            ids: result.parts.iter().map(|p| p.id.clone()).collect(),
+            rest: mesh.positions.clone(),
+            mesh,
+            moved,
+            used,
+            stress,
+            map,
+            values: Vec::new(),
+            most: 0.0,
+            tested: result.clone(),
+            now: result.clone(),
+            load,
+            weakest,
+            toward,
+            larger: true,
+            room,
+            start: super::now(),
+            drawn: None,
+            serial: 0,
+            pickable: None,
+        };
+        loaded.chart();
+        let auto = loaded.auto();
+        // A readout by the pointer now tells what is there, not what a drag did: keys no longer correct it.
+        self.last = None;
         self.sim_show(Show::Load(Box::new(loaded)));
         auto
     }
 
-    /// Bends the loaded shape again, shown `by` times larger than true.
-    pub fn sim_bend(&mut self, by: f32) {
+    /// Colours the loaded shape by something else.
+    pub fn sim_map(&mut self, map: Map) {
         if let Show::Load(l) = &mut self.sim.show {
-            l.by = by;
+            l.map = map;
+            l.chart();
+            self.invalidate();
+        }
+    }
+
+    /// Shows the loaded shape under another weight than the tested one. Answers how many times larger than true its bending reads well.
+    pub fn sim_weigh(&mut self, now: &LoadResult) -> f32 {
+        let Show::Load(l) = &mut self.sim.show else { return 1.0 };
+        l.now = now.clone();
+        let auto = l.auto();
+        self.invalidate();
+        auto
+    }
+
+    /// Puts the weight on again, with the bending shown `larger` than true or as it is.
+    pub fn sim_bend(&mut self, larger: bool) {
+        if let Show::Load(l) = &mut self.sim.show {
+            l.larger = larger;
             l.start = super::now();
             self.invalidate();
         }

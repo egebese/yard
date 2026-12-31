@@ -4,14 +4,16 @@ use leptos::{html, prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, prelude::Closure};
 use web_sys::{HtmlElement, KeyboardEvent, PointerEvent};
-use yard_model::{Exported, Num, Op, View};
-use yard_render::Place;
+use yard_model::{Exported, LoadResult, Num, Op, Verdict, View};
+use yard_render::{Place, RAMP};
 
 use crate::{
-    actions, engine,
+    actions,
+    engine::{self, Map},
     fields::{Fields, loop_fields},
     icons, in_app, net,
-    store::{Measured, Mode, Shade, SketchTool, ToastKind, Tool, fmt, store},
+    store::{Measured, Mode, Shade, SketchTool, ToastKind, Tool, fmt, store, three},
+    testing::rating,
     widgets::{Choice, Item, Key, Menu, NumField, Popover, Segmented, icon},
 };
 
@@ -146,6 +148,7 @@ pub fn Viewport() -> impl IntoView {
             ></canvas>
             {move || s.gpu_error.get().map(|e| view! { <div class="stage-msg" role="alert"><strong>"The 3D view could not start"</strong><span>{e}</span></div> })}
             {move || s.placing.get().then(|| view! { <div class="status low" role="status"><span class="note">{icon(icons::CROSSHAIR)}"Click the point on the model"<kbd>"Esc"</kbd></span></div> })}
+            <LoadScale />
             // A place has the view to itself as well: nothing is edited there.
             <Show when=move || s.mode.get() == Mode::Scene>
                 <SceneBar />
@@ -189,6 +192,114 @@ pub fn Viewport() -> impl IntoView {
                 view! { <div class="carry" style=format!("left:{x}px;top:{y}px")>{icon(shape)}</div> }
             })}
         </div>
+    }
+}
+
+/// 1, 2 or 5 times a power of ten, at least `v`.
+fn round_up(v: f64) -> f64 {
+    let ten = 10_f64.powf(v.max(1e-9).log10().floor());
+    ten * [1.0, 2.0, 5.0].into_iter().find(|m| v <= m * ten * 1.001).unwrap_or(10.0)
+}
+
+/// What the colours of a loaded shape stand for, in one corner of the view, and the load's numbers with its weight in another, out of the model's way: for as long as a load test's result is shown.
+#[component]
+fn LoadScale() -> impl IntoView {
+    let s = store();
+    let map = s.load_map;
+    let colour = move |by: Map| {
+        map.set(by);
+        engine::with(|e| e.sim_map(by));
+    };
+    // The top of the scale, in the map's unit.
+    let top = Memo::new(move |_| s.load.with(|tested| tested.as_ref().map_or(0.0, |tested| map.get().top(tested))));
+    let ticks = move || {
+        let top = top.get();
+        // Quarters where they are round: of two figures at most.
+        let round = |v: f64| {
+            let figure = 10_f64.powf(v.log10().floor() - 1.0);
+            ((v / figure).round() * figure - v).abs() < v * 1e-6
+        };
+        let parts = if round(top / 4.0) && round(top * 0.75) { 4 } else { 2 };
+        (0..=parts).map(|i| view! { <span style=format!("left:{}%", 100 * i / parts)>{three(top * i as f64 / parts as f64)}</span> }).collect_view()
+    };
+    let ramp = format!("background:linear-gradient(to right,{})", RAMP.map(|[r, g, b]| format!("rgb({r} {g} {b})")).join(","));
+    // One of the load's numbers, as it is under the weight shown.
+    let number = move |read: fn(&LoadResult) -> f64, unit: &'static str| move || s.load_now.with(|now| now.as_ref().map(|now| format!("{} {unit}", three(read(now)))));
+    let held = move || s.load_now.with(|now| now.as_ref().map(|now| now.verdict()));
+    // The slider ends at twice what it is rated for or was tested with, in steps that give round weights; a heavier weight typed takes it further.
+    let most = Memo::new(move |_| s.load.with(|tested| tested.as_ref().map_or(1.0, |tested| round_up(2.0 * tested.rated.unwrap_or(0.0).max(tested.kg)))));
+    let step = move || round_up(most.get() / 200.0);
+    view! {
+        <Show when=move || s.load_now.with(Option::is_some)>
+            <div class="card glass scale" role="group" aria-label="What the colours show">
+                <Segmented label="What the colours show" options=vec![(Map::Stress, "Stress"), (Map::Strength, "Strength"), (Map::Bending, "Bending"), (Map::Plain, "Plain")] value=map on_change=colour />
+                {
+                    let ramp = ramp.clone();
+                    move || {
+                        // What the red end stands for differs: it is said under the scale.
+                        let (name, unit, red, means) = match map.get() {
+                            Map::Stress => ("Stress", "MPa", format!("Red is {} MPa and more, ", three(top.get())), "not the breaking point."),
+                            Map::Strength => ("Strength used", "%", "Red, 100 %: ".to_owned(), "a poor print gives way."),
+                            Map::Bending => ("Bending", "mm", format!("Red is {} mm and more, ", three(top.get())), "not the breaking point."),
+                            Map::Plain => return None,
+                        };
+                        Some(view! {
+                            <div class="scale-head"><strong>{name}</strong><span>{unit}</span></div>
+                            <div class="scale-bar" style=ramp.clone()></div>
+                            <div class="scale-ticks">{ticks}</div>
+                            <p class="card-note">{red}<b>{means}</b></p>
+                        })
+                    }
+                }
+                <ul class="legend marks">
+                    <li><i class="mark-load"></i>"Load"</li>
+                    <li><i class="mark-weak"></i>"Gives way first"</li>
+                </ul>
+            </div>
+            <div class="card glass loaded" role="group" aria-label="The load">
+                <dl class="facts">
+                    <dt>"Highest stress"</dt>
+                    <dd data-tip="Left out right beside what is held: there the figure only tells how fine the test's grid is.">{number(|now| now.stress, "MPa")}</dd>
+                    <dt>"Furthest bend"</dt>
+                    <dd>{number(|now| now.sag, "mm")}</dd>
+                    <dt>"Strength used"</dt>
+                    <dd data-tip="At the weakest place, of what a poor print holds for a moment.">{number(|now| now.parts.first().map_or(0.0, |part| part.used * 100.0), "%")}</dd>
+                    <dt>"Rated for"</dt>
+                    <dd
+                        class=move || match held() {
+                            Some(Verdict::Enough) => "ok",
+                            Some(Verdict::IfItStays) => "warning",
+                            _ => "error",
+                        }
+                        data-tip=move || match held() {
+                            Some(Verdict::Enough) => Some("Where the weight was put, and enough at the other places tried."),
+                            Some(Verdict::IfItStays) => Some("Only where the weight was put: less at another place tried."),
+                            Some(Verdict::Short) => Some("Less than the weight on it."),
+                            _ => None,
+                        }
+                    >
+                        {move || s.load_now.with(|now| now.as_ref().map(|now| now.rated.map_or_else(|| "not rated".to_owned(), |kg| format!("{} kg", rating(kg, now.kg)))))}
+                    </dd>
+                </dl>
+                <label class="slider">
+                    "Weight"
+                    <input
+                        type="range"
+                        min=step
+                        max=move || most.get().max(s.load_kg.get())
+                        step=step
+                        prop:value=move || s.load_kg.get()
+                        on:input=move |ev| {
+                            if let Ok(kg) = event_target_value(&ev).parse::<f64>() {
+                                s.load_kg.set(kg);
+                            }
+                        }
+                    />
+                    <output>{move || format!("{} kg", fmt(s.load_kg.get()))}</output>
+                </label>
+                <p class="card-note">"Estimates, for the places tried only."</p>
+            </div>
+        </Show>
     }
 }
 

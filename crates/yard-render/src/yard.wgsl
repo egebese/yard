@@ -13,12 +13,14 @@ struct Frame {
     accent: vec4f,
     agent: vec4f,
     warning: vec4f,
+    ramp: array<vec4f, 7>,   // from nothing to the top of a field's scale
 }
 struct Object {
     model: mat4x4f,
     normals: mat4x4f,
     color: vec4f,     // w: 0 solid, 1 hole, 2 ghost
-    flags: vec4f,     // selected, hovered, flash, vertex colors
+    flags: vec4f,     // selected, hovered, flash; 1: vertex colors, 2: a field, its values in them
+    field: vec4f,     // x: what the values are multiplied by
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> obj: Object;
@@ -56,9 +58,25 @@ struct Surface {
     return Surface(frame.vp * world, world.xyz, normal, color.rgb, bary);
 }
 
+// Colours of a field as its legend has them, with a line at every tenth of the scale.
+fn mapped(value: f32) -> vec3f {
+    let at = clamp(value, 0.0, 1.0) * 6.0;
+    let i = min(u32(at), 5u);
+    let step = value * 10.0;
+    let width = max(fwidth(step), 0.000001);
+    let px = abs(fract(step + 0.5) - 0.5) / width;
+    // None where they would run into each other, along the zero line or past the end of the scale.
+    let line = (1.0 - smoothstep(0.35*frame.screen.z, 0.35*frame.screen.z + 0.9, px)) * (1.0 - smoothstep(0.12, 0.3, width))
+             * smoothstep(0.3, 0.6, step) * (1.0 - smoothstep(10.2, 10.5, step));
+    return mix(frame.ramp[i].rgb, frame.ramp[i + 1u].rgb, at - f32(i)) * (1.0 - 0.42*line);
+}
+
 @fragment fn mesh_fs(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let geometric = normalize(cross(dpdy(s.world), dpdx(s.world)));
     let bary_px = s.bary / max(fwidth(s.bary), vec3f(0.000001));
+    let is_field = obj.flags.w > 1.5;
+    // The two bytes of a value blend across a triangle like the value itself.
+    let field = mapped(dot(s.color.rg, vec2f(65280.0, 255.0)) / 65535.0 * obj.field.x);
     if clipped(s.world) { discard; }
     let dpr = frame.screen.z;
     let look = obj.color.a;
@@ -83,10 +101,14 @@ struct Surface {
     let base = select(obj.color.rgb, s.color, obj.flags.w > 0.5);
     let bounce = 0.90 + 0.10 * smoothstep(0.0, 12.0, abs(s.world.z));
     var color = base * lighting * bounce + 0.12 * gloss + rim * vec3f(0.84,0.92,1.0);
+    if is_field {
+        // Lit just enough to read the shape: the colours are to be found in the legend.
+        color = field * mix(vec3f(1), lighting * bounce, 0.42) + 0.05 * gloss + 0.25 * rim;
+    }
     if geometric.z < frame.screen.w && abs(s.world.z) > 0.015 {
         color = frame.warning.rgb * (0.9 + 0.1*sky);
     }
-    if !front { color = obj.color.rgb * 0.39; }
+    if !front { color = select(obj.color.rgb, vec3f(0.6), is_field) * 0.39; }
     var opacity = 1.0;
     if look == 1.0 {
         let phase = fract((s.position.x + s.position.y) / (12.0*dpr));

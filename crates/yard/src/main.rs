@@ -733,6 +733,7 @@ fn load_text(text: &mut String, doc: &Doc, req: &LoadRequest, r: &LoadResult) ->
         Break::Infill => "the infill gives in",
     };
     writeln!(text, "loaded for a moment it first gives way at {} kg (poor print) to {} kg (good print): {how} at {}", figures(r.breaks[0]), figures(r.breaks[1]), place(r.weakest_at))?;
+    writeln!(text, "{} kg put up to {} MPa into the plastic", n(r.kg), figures(r.stress))?;
     writeln!(text, "{} kg bend it {} mm at {}, {} mm in the end", n(r.kg), n(r.sag), place(r.sag_at), n(r.sag_later))?;
     writeln!(text, "also tried with the weight at {}. Other places it could get to: test them with --at", r.tried.iter().map(|p| place(*p)).collect::<Vec<_>>().join(", "))?;
     if let Some(slip) = r.slipped.as_ref().filter(|_| r.verdict() != Verdict::IfItStays) {

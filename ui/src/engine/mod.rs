@@ -24,6 +24,7 @@ use yard_render::{Camera, Gizmo, GizmoMode, Handle, Hit, Item, Look, Overlay, Pi
 
 pub use ghost::{SHAPES, default_shape};
 pub use input::{Drag, add_shape};
+pub use sim::Map;
 
 use crate::{
     net,
@@ -553,10 +554,15 @@ impl Engine {
 
     /// The nearest object under a screen position.
     pub fn pick(&mut self, at: Vec2) -> Option<(Drawn, Hit)> {
+        self.pick_of(at, |_| true)
+    }
+
+    /// The same among the objects whose id passes `of`.
+    fn pick_of(&mut self, at: Vec2, of: impl Fn(&str) -> bool) -> Option<(Drawn, Hit)> {
         let ray = self.camera.ray(at, self.vp);
         let clip = self.clip();
         let mut best: Option<(Drawn, Hit)> = None;
-        for d in self.drawn().into_iter().filter(|d| d.live) {
+        for d in self.drawn().into_iter().filter(|d| d.live && of(&d.id)) {
             let Some(mesh) = self.meshes.get(&d.mesh) else { continue };
             let pickable = self.pickables.entry(d.mesh.clone()).or_insert_with(|| Pickable::new(mesh));
             let Some(hit) = pickable.hit(&ray, d.matrix) else { continue };
@@ -625,7 +631,7 @@ impl Engine {
         let simulating = sim::simulating();
         let mut drawn = self.drawn();
         if simulating {
-            self.sim_upload(&mut renderer, now);
+            self.sim_upload(&mut renderer, now, self.place.staged.is_some());
             drawn.retain(|d| !self.sim_replaced(&d.id));
         }
         let sel = s.sel.get_untracked();

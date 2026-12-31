@@ -24,6 +24,7 @@ struct Frame {
     bed: Vec4,
     clip: Vec4,
     colors: [Vec4; 8],
+    ramp: [Vec4; 7],
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -33,8 +34,9 @@ struct Object {
     normals: Mat4,
     color: Vec4,
     flags: [f32; 4],
+    field: [f32; 4],
     // Dynamic uniform offsets must be multiples of 256 bytes.
-    padding: [f32; 24],
+    padding: [f32; 20],
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -62,6 +64,17 @@ struct Plate {
     ends: Vec<u32>,
 }
 
+/// The colours of a field, from nothing to the top of its scale (sRGB).
+pub const RAMP: [[u8; 3]; 7] = [[44, 62, 140], [46, 116, 222], [30, 190, 214], [104, 214, 146], [246, 218, 82], [252, 140, 48], [236, 56, 62]];
+
+/// The colour of `value` on `RAMP`.
+pub fn ramp(value: f32) -> [u8; 4] {
+    let at = value.clamp(0.0, 1.0) * 6.0;
+    let i = (at as usize).min(5);
+    let [r, g, b] = std::array::from_fn(|c| (RAMP[i][c] as f32 + (RAMP[i + 1][c] as f32 - RAMP[i][c] as f32) * (at - i as f32)).round() as u8);
+    [r, g, b, 255]
+}
+
 /// The colour the layer preview draws a kind of line in (sRGB).
 pub fn feature_color(feature: Feature) -> [u8; 3] {
     match feature {
@@ -83,6 +96,8 @@ struct Mesh {
     vertices: Option<gpu::Buffer>,
     edges: Option<gpu::Buffer>,
     colors: bool,
+    /// Of a field: what its values are multiplied by.
+    field: Option<f32>,
     center: Vec3,
     /// Half the size of its bounds.
     half: Vec3,
@@ -319,7 +334,23 @@ impl Renderer {
             buffer
         });
         let (center, half) = mesh.bounds().map_or((Vec3::ZERO, Vec3::ZERO), |[a,b]| ((Vec3::from(a) + Vec3::from(b)) * 0.5, (Vec3::from(b) - Vec3::from(a)) * 0.5));
-        self.meshes.insert(key.into(), Mesh { vertices, edges, colors, center, half });
+        self.meshes.insert(key.into(), Mesh { vertices, edges, colors, field: None, center, half });
+    }
+
+    /// Keeps `mesh` under `key`, to be drawn in the colours of `RAMP` by a value from 0 to 1 at each vertex, with lines of equal value.
+    pub fn upload_field(&mut self, key: &str, mesh: &mut MeshData, values: &[f32]) {
+        mesh.colors.clear();
+        mesh.colors.extend(values.iter().map(|v| {
+            let [hi, lo] = ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_be_bytes();
+            [hi, lo, 0, 255]
+        }));
+        self.upload(key, mesh);
+        self.tone_field(key, 1.0);
+    }
+
+    /// Multiplies the values of a field by `by` as it is drawn: 1 is the top of the scale.
+    pub fn tone_field(&mut self, key: &str, by: f32) {
+        if let Some(mesh) = self.meshes.get_mut(key) { mesh.field = Some(by); }
     }
 
     /// The most pixels a picture can be wide or high.
@@ -489,8 +520,9 @@ impl Renderer {
             self.objects.push(Object {
                 model: item.matrix, normals: item.matrix.inverse().transpose(),
                 color: Vec3::from(item.color).extend(item.look as u8 as f32),
-                flags: [item.selected as u8 as f32,item.hovered as u8 as f32,item.flash,use_color as u8 as f32],
-                padding: [0.0;24],
+                flags: [item.selected as u8 as f32,item.hovered as u8 as f32,item.flash,if mesh.field.is_some() { 2.0 } else { use_color as u8 as f32 }],
+                field: [mesh.field.unwrap_or(0.0),0.0,0.0,0.0],
+                padding: [0.0;20],
             });
             let depth = (eye - item.matrix.transform_point3(mesh.center)).dot(back);
             let draw = Draw { mesh, item, offset, depth };
@@ -510,6 +542,7 @@ impl Renderer {
             screen: [size.width as f32, size.height as f32, vp.dpr, overhang], bed: scene.bed.extend(wire as u8 as f32),
             clip: scene.clip.map_or(Vec4::W, |(n,d)| n.extend(d)),
             colors: [t.background_top,t.background_bottom,t.plate,t.grid,t.edge,t.accent,t.agent,t.warning].map(|rgb| Vec3::from(rgb).extend(1.0)),
+            ramp: RAMP.map(|rgb| (Vec3::from(rgb.map(f32::from)) / 255.0).extend(1.0)),
         };
         self.queue.write_buffer(&self.frame,0,bytes_of(&frame));
         let bytes = cast_slice(&self.objects);
@@ -650,5 +683,34 @@ mod tests {
         assert_eq!(pixel(&mut renderer, 0, middle), empty);
         renderer.set_toolpaths(None);
         assert_eq!(pixel(&mut renderer, 2, middle), empty);
+    }
+
+    /// What the legend says of a colour has to be so on the part.
+    #[test]
+    fn a_field_has_the_colours_of_its_legend() {
+        let Ok(mut renderer) = pollster::block_on(Renderer::headless()) else { return };
+        // A square lying face up, from nothing at its left to the most at its right.
+        let mut mesh = MeshData {
+            positions: vec![[-50.0, -50.0, 0.0], [50.0, -50.0, 0.0], [50.0, 50.0, 0.0], [-50.0, 50.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4],
+            triangles: vec![[0, 1, 2], [0, 2, 3]], ..Default::default()
+        };
+        renderer.upload_field("field", &mut mesh, &[0.0, 1.0, 1.0, 0.0]);
+        let mut camera = Camera { target: Vec3::ZERO, distance: 150.0, ortho: true, ..Default::default() };
+        camera.look(View::Top);
+        let vp = Viewport { size: Vec2::splat(400.0), dpr: 1.0 };
+        let item = Item { mesh: "field", matrix: Mat4::from_translation(Vec3::Z * 20.0), color: [1.0; 3], look: Look::Solid, selected: false, hovered: false, flash: 0.0 };
+        let scene = Scene { camera: &camera, items: &[item], bed: Vec3::splat(200.0), show_grid: false, shading: Shading::Shaded, clip: None, overlay: &Overlay::default(), theme: Theme::default(), place: None };
+        for tone in [1.0, 0.5] {
+            renderer.tone_field("field", tone);
+            let image = renderer.image(&scene, vp).unwrap();
+            // Between the lines, that are at every tenth.
+            for tenth in [0.5, 2.5, 4.5, 6.5, 8.5].map(|t| t / 10.0).into_iter().filter(|v| *v < tone) {
+                let at = camera.project(Vec3::new(100.0 * tenth / tone - 50.0, 7.0, 20.0), vp).unwrap();
+                let i = (at.y as usize * 400 + at.x as usize) * 4;
+                let off = |v: f32| ramp(v).iter().zip(&image[i..i + 3]).map(|(a, b)| (*a as i32 - *b as i32).pow(2)).sum::<i32>();
+                let read = (0..=100).map(|v| v as f32 / 100.0).min_by_key(|v| off(*v)).unwrap();
+                assert!((read - tenth).abs() < 0.05, "{tenth} of the scale reads as {read}");
+            }
+        }
     }
 }

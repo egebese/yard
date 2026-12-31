@@ -22,7 +22,7 @@ The engine is Rust: a native server, MCP server and CLI, and a WebAssembly edito
 
 ## Use
 
-**The app**: the agent on the left, the editor on the right, a terminal below (`⌃`` ` ``). It brings its own `omp`: sign in once in the agent panel, or go on with the account `omp` already has on this Mac. Every project keeps its own conversation.
+**The app**: the agent on the left, the editor on the right, a terminal below (<kbd>⌃</kbd><kbd>&#96;</kbd>). It brings its own `omp`: sign in once in the agent panel, or go on with the account `omp` already has on this Mac. Every project keeps its own conversation.
 
 **Other agents**: `yard mcp`, or `http://127.0.0.1:4870/mcp` while Yard runs ([API.md](API.md)).
 

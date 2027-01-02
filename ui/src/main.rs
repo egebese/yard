@@ -21,7 +21,7 @@ mod widgets;
 
 use leptos::{ev, html, prelude::*, task::spawn_local};
 use serde_json::json;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use web_sys::KeyboardEvent;
 use yard_model::{Op, Print, Project, Restore, State, Version};
 
@@ -249,14 +249,18 @@ fn TopStrip() -> impl IntoView {
     let s = store();
     let undo = Signal::derive(move || s.watch(|st| st.undo.clone()).flatten());
     let redo = Signal::derive(move || s.watch(|st| st.redo.clone()).flatten());
+    let (strip, gap) = (NodeRef::<html::Header>::new(), NodeRef::<html::Span>::new());
+    if in_app() {
+        Effect::new(move |_| if let (Some(strip), Some(gap)) = (strip.get(), gap.get()) { tell_grip(&strip, &gap) });
+    }
     view! {
-        <header class="top" role="toolbar" aria-label="Project">
+        <header node_ref=strip class="top" role="toolbar" aria-label="Project">
             <ProjectMenu />
             <span class="top-group">
                 <Key icon=icons::UNDO_2 label=Signal::derive(move || undo.get().map_or("Nothing to undo".to_owned(), |l| format!("Undo {l}"))) shortcut="⌘Z" disabled=Signal::derive(move || undo.with(Option::is_none)) on_click=move |_| s.undo(false) />
                 <Key icon=icons::REDO_2 label=Signal::derive(move || redo.get().map_or("Nothing to redo".to_owned(), |l| format!("Redo {l}"))) shortcut="⌘⇧Z" disabled=Signal::derive(move || redo.with(Option::is_none)) on_click=move |_| s.undo(true) />
             </span>
-            <span class="grow"></span>
+            <span node_ref=gap class="grow"></span>
             <Segmented label="View" options=vec![(Mode::Model, "3D"), (Mode::Scene, "Scene"), (Mode::Drawing, "Drawing")] value=s.mode on_change=move |m: Mode| s.view(m) />
             <span class="top-group">
                 <Key icon=icons::LIST_TREE label=Signal::derive(move || if s.left_open.get() { "Hide objects and parameters".to_owned() } else { "Objects and parameters".to_owned() }) on=s.left_open on_click=move |_| {
@@ -275,6 +279,24 @@ fn TopStrip() -> impl IntoView {
             </span>
         </header>
     }
+}
+
+/// Tells the app's window where the strip is empty, now and whenever that changes: there it takes hold of the window as of its title bar.
+fn tell_grip(strip: &web_sys::HtmlElement, gap: &web_sys::HtmlElement) {
+    let (top, el) = (strip.clone(), gap.clone());
+    let tell = Closure::<dyn Fn()>::new(move || {
+        let (strip, gap) = (top.get_bounding_client_rect(), el.get_bounding_client_rect());
+        let text = json!({ "grip": { "left": gap.left(), "width": gap.width(), "height": strip.height() } }).to_string();
+        if let Ok(Some(app)) = window().parent() {
+            let _ = app.post_message(&JsValue::from_str(&text), "*");
+        }
+    });
+    if let Ok(seen) = web_sys::ResizeObserver::new(tell.as_ref().unchecked_ref()) {
+        seen.observe(strip);
+        seen.observe(gap);
+    }
+    // The strip is there as long as the page.
+    tell.forget();
 }
 
 /// How long ago a moment was; `fresh` says the last minute or so.

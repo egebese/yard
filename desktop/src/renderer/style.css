@@ -32,6 +32,7 @@
 
 .editor { position: relative; flex: 1; min-height: 0; background: var(--stage); }
 .editor iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.grip { position: absolute; top: 0; left: 0; width: 100%; height: 44px; z-index: 1; }
 .editor-note { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; color: var(--t2); }
 .editor-note.over { background: rgb(13 13 13 / 0.78); backdrop-filter: blur(3px); }
 .editor-note strong { color: var(--t1); font-size: 15px; }

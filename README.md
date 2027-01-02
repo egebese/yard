@@ -5,6 +5,8 @@ You drag, draw and type dimensions; the agent edits the same document through Ya
 
 ![The stress in a wall hook under 10 kg in Yard's editor, red at the bend: it is rated for 2.9 kg where the weight hangs, 1.7 kg if it slips to the tip](docs/load.webp)
 
+**[Download Yard for macOS](https://github.com/egebese/yard/releases/latest)** (Apple silicon), signed and checked by Apple. Open the disk image and drag Yard into Applications.
+
 - **Watch it being made**: what the agent sends appears part by part, with words for each step; its load tests and searches show in your view as well.
 - **Exact CAD** (OpenCASCADE): primitives, sketches, extrude, revolve, sweep, loft, threads, text, holes, fillets, chamfers, shells, patterns, parameters and formulas. STEP in and out.
 - **Meshes** (Manifold): STL, OBJ, 3MF and GLB, repaired into solids and combined with CAD bodies.
@@ -26,15 +28,19 @@ The engine is Rust: a native server, MCP server and CLI, and a WebAssembly edito
 
 **The app**: the agent on the left, the editor on the right, a terminal below (<kbd>⌃</kbd><kbd>&#96;</kbd>). It brings its own `omp`: sign in once in the agent panel, or go on with the account `omp` already has on this Mac. Every project keeps its own conversation.
 
+**The command**: the app's own terminal has `yard`. For other terminals and agents, link it:
+
+```sh
+ln -s /Applications/Yard.app/Contents/Resources/bin/yard /usr/local/bin/yard
+```
+
 **Other agents**: `yard mcp`, or `http://127.0.0.1:4870/mcp` while Yard runs ([API.md](API.md)).
 
 The app, the `yard` command and other agents share one server and the same projects; `yard open` shows them in the app. Projects are folders in `~/Yard` (or `$YARD_HOME`): `scene.json`, `assets/`, `exports/`, and `.history/` with the undo steps and earlier versions.
 
 ## Build
 
-There are no ready-made downloads: you build it yourself. It is made and tried on Macs with Apple silicon only.
-
-Needs Rust with the `wasm32-unknown-unknown` target, [trunk](https://trunkrs.dev), and the wasm-bindgen CLI in the version `Cargo.lock` has.
+It is made and tried on Macs with Apple silicon only. Needs Rust with the `wasm32-unknown-unknown` target, [trunk](https://trunkrs.dev), and the wasm-bindgen CLI in the version `Cargo.lock` has.
 
 ```sh
 git clone https://github.com/egebese/yard && cd yard
@@ -50,7 +56,7 @@ The app needs Node and pnpm besides:
 cd desktop && pnpm install && pnpm dist   # desktop/dist/mac-arm64/Yard.app
 ```
 
-It is signed for this Mac only. On another one, macOS asks to allow it under System Settings › Privacy & Security.
+That one is signed for your Mac only; the [releases](https://github.com/egebese/yard/releases) are signed for every Mac (`pnpm release`).
 
 | Path | Contents |
 | --- | --- |

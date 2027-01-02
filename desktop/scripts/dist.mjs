@@ -1,13 +1,21 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 
-execFileSync("trunk", ["build", "--release"], { cwd: "../ui", stdio: "inherit" });
-execFileSync("cargo", ["build", "--release", "-p", "yard", "--target-dir", "target"], {
-  cwd: "..", stdio: "inherit",
-});
+// What is given away must not tell where it was built. The flags make everything be compiled anew, so it has a folder of its own.
+const target = resolve("../target/app");
+const env = {
+  ...process.env, CARGO_TARGET_DIR: target,
+  CARGO_ENCODED_RUSTFLAGS: [`--remap-path-prefix=${homedir()}=~`, `--remap-path-prefix=${resolve("..")}=yard`].join("\x1f"),
+};
+execFileSync("trunk", ["build", "--release"], { cwd: "../ui", stdio: "inherit", env });
+execFileSync("cargo", ["build", "--release", "-p", "yard"], { cwd: "..", stdio: "inherit", env });
+const server = `${target}/release/yard`;
+if (readFileSync(server).includes(homedir())) throw new Error(`${server} has ${homedir()} in it`);
 
 // Reject builds linked to a developer's local Homebrew or SDK installation.
-const libs = execFileSync("otool", ["-L", "../target/release/yard"], { encoding: "utf8" });
+const libs = execFileSync("otool", ["-L", server], { encoding: "utf8" });
 for (const lib of libs.trim().split("\n").slice(1)) {
   if (!/^\s*\/(System\/Library|usr\/lib)\//.test(lib)) throw new Error(`Non-system library: ${lib}`);
 }

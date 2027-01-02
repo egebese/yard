@@ -1,0 +1,41 @@
+name: Check
+on:
+  push:
+    branches: [main, "try/**"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # The server carries the built editor within it; for checks an empty page does.
+      - run: mkdir -p ui/dist && echo '<!doctype html>' > ui/dist/index.html
+      - run: cargo clippy --workspace --exclude yard-ui --all-targets -- -D warnings
+      - run: cargo clippy -p yard-ui --target wasm32-unknown-unknown -- -D warnings
+      # The physics tests take many minutes and are run before each release.
+      - run: cargo test --release --workspace --exclude yard-ui --exclude yard-physics
+  app:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test

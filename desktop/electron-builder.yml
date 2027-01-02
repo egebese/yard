@@ -5,10 +5,11 @@ files:
   - out/main/**
   - out/preload/**
   - out/renderer/**
+  - "!node_modules/node-pty/prebuilds/darwin-x64/**"
 asarUnpack:
   - node_modules/node-pty/**
 extraResources:
-  - from: ../target/release/yard
+  - from: ../target/app/release/yard
     to: bin/yard
   - from: vendor/omp
     to: bin/omp
@@ -21,10 +22,22 @@ extraResources:
 mac:
   category: public.app-category.graphics-design
   icon: out/icon.png
+  # For this Mac only. `scripts/release.mjs` signs what others get.
   identity: "-"
   hardenedRuntime: false
+  notarize: false
+  entitlements: entitlements.plist
+  entitlementsInherit: entitlements.plist
+  extendInfo:
+    NSLocalNetworkUsageDescription: Yard looks for your Bambu Lab printer, to tell what it is printing and which filaments are loaded.
+    NSRemovableVolumesUsageDescription: Yard opens projects and files that you keep on this disk.
   # omp keeps its maker's signature.
   signIgnore: /bin/omp$
   target:
     - target: dir
       arch: [arm64]
+dmg:
+  artifactName: Yard-${version}-${arch}.${ext}
+  title: Yard ${version}
+  # Signed after it is made, by `scripts/release.mjs`.
+  sign: false

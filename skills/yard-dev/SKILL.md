@@ -45,6 +45,8 @@ Physics tests compare with numbers worked out by hand and published trials: when
 
 ## Installing
 
-The app: `cd desktop && pnpm install && pnpm dist` makes `desktop/dist/mac-arm64/Yard.app`. The app and the `yard` command share one server and `~/Yard`; the app replaces a server of another build.
+The app: `cd desktop && pnpm install && pnpm dist` makes `desktop/dist/mac-arm64/Yard.app`. The app and the `yard` command share one server and `~/Yard`; the app replaces a server of another build. `pnpm dist` signs for this Mac only.
+
+A release: raise the version in `Cargo.toml` and `desktop/package.json` together, commit, then `cd desktop && pnpm release`. It signs with the Developer ID in the keychain, has Apple check app and disk image through `asc`, and leaves `desktop/dist/Yard-<version>-arm64.dmg` with its checksum. Install that one and try it before publishing with `gh release create v<version>`.
 
 The command and the skills: `./install.sh` builds editor and server, links command and skills, and stops the running server; the next `yard` command starts the new one with the project and its undo steps as they were. Then look at the user's window itself, not only at the server: an old page there has to reload (it does by itself; else ⌘R).

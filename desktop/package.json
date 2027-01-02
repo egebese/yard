@@ -1,7 +1,8 @@
 {
   "name": "yard-desktop",
   "productName": "Yard",
-  "version": "0.3.0",
+  "version": "0.4.0",
+  "packageManager": "pnpm@12.18.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -11,6 +12,7 @@
     "dev": "node scripts/agent.mjs && node scripts/omp.mjs && electron-vite dev",
     "build": "node scripts/agent.mjs && electron-vite build",
     "dist": "pnpm build && node scripts/omp.mjs && node scripts/dist.mjs && electron-builder --mac --arm64 --publish never",
+    "release": "pnpm build && node scripts/omp.mjs && node scripts/dist.mjs && node scripts/release.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

@@ -6232,7 +6232,7 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yard"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6266,7 +6266,7 @@ dependencies = [
 
 [[package]]
 name = "yard-kernel"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "cadrum",
  "dxf",
@@ -6287,7 +6287,7 @@ dependencies = [
 
 [[package]]
 name = "yard-model"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.4",
@@ -6298,7 +6298,7 @@ dependencies = [
 
 [[package]]
 name = "yard-physics"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "faer",
  "glam 0.34.4",
@@ -6311,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "yard-printer"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -6328,7 +6328,7 @@ dependencies = [
 
 [[package]]
 name = "yard-render"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.4",
@@ -6342,7 +6342,7 @@ dependencies = [
 
 [[package]]
 name = "yard-ui"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "glam 0.34.4",

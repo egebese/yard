@@ -205,6 +205,40 @@ fn hollow_bars_break_where_they_broke_in_the_lab() {
 /// Noor 2026 (doi 10.3390/polym18192321): an L-bracket of PLA on one bolt, one wall and 15 % infill, broke at 280 N.
 /// What bends it is checked against the same bracket worked out line of infill by line of infill, by another program: 3.54 mm at 98.1 N, 0.69 mm when solid.
 #[test]
+fn layered_parts_bend_as_another_program_says() {
+    let thing = |boxes: &[([f64; 3], [f64; 3])]| {
+        let parts = boxes.iter().enumerate().map(|(i, (lo, hi))| {
+            let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+            json!({"op": "add", "node": {"id": format!("b{i}"), "material": "pla", "pos": [lo[0] + size[0] / 2.0, lo[1] + size[1] / 2.0, lo[2]], "shape": {"kind": "box", "size": size}}})
+        });
+        let one = json!({"op": "group", "id": "all", "ids": (0..boxes.len()).map(|i| format!("b{i}")).collect::<Vec<_>>()});
+        scene(Value::Array(parts.chain((boxes.len() > 1).then_some(one)).collect()))
+    };
+    let bar = thing(&[([0.0; 3], [100.0, 10.0, 10.0])]);
+    let crank = thing(&[([0.0; 3], [80.0, 10.0, 10.0]), ([70.0, 9.0, 0.0], [80.0, 50.0, 10.0])]);
+    let bracket = thing(&[([0.0; 3], [8.0, 20.0, 60.0]), ([7.0, 0.0, 32.0], [64.0, 20.0, 40.0])]);
+    let thick = thing(&[([0.0; 3], [100.0, 20.0, 20.0])]);
+    // Held at the left end, 5 N spread over the top. mm and, within 2 mm of a point, MPa: from `gfem.cjs`.
+    for ((doc, pieces), up, infill, at, sag, stress, near) in [
+        (&bar, DVec3::X, 100, [50.0, 5.0, 10.0], 0.3656, 0.3212, 0.02),
+        (&bar, DVec3::new(1.0, 2.0, 3.0), 100, [50.0, 5.0, 10.0], 0.3056, 0.3173, 0.02),
+        (&crank, DVec3::new(1.0, 0.0, 1.0), 100, [40.0, 5.0, 10.0], 0.3891, 0.5372, 0.03),
+        // A sharp inner corner comes out some percent too low.
+        (&bracket, DVec3::X, 100, [8.0, 10.0, 40.0], 0.0655, 0.2508, 0.08),
+        (&thick, DVec3::X, 25, [50.0, 10.0, 20.0], 0.0357, 0.0664, 0.02),
+        (&thick, DVec3::Z, 25, [50.0, 10.0, 20.0], 0.0327, 0.0752, 0.02),
+    ] {
+        let printing = Printing { side: 2.0, top: 2.0, bottom: 2.0, ..Printing::new(4, infill, 0.4) };
+        let req = serde_json::from_value(json!({"kg": 5.0 / 9.81, "hold": "left"})).unwrap();
+        let (r, field) = yard_physics::load(doc, &stacked(pieces, up.normalize()), &req, &printing).unwrap();
+        about(r.sag, sag, 0.01);
+        let far = |p: &[f32; 3]| DVec3::from(p.map(f64::from)).distance(at.into());
+        let (_, here) = field.mesh.positions.iter().zip(&field.stress).min_by(|a, b| far(a.0).total_cmp(&far(b.0))).unwrap();
+        about((*here).into(), stress, near);
+    }
+}
+
+#[test]
 fn a_bracket_on_a_bolt_bends_as_its_lines_do() {
     let (doc, pieces) = scene(json!([
         {"op": "add", "node": {"id": "l", "material": "pla", "shape": {"kind": "extrude", "sketch": {"loops": [{"type": "path", "pts": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 50, "r": 10}, {"x": 60, "y": 50}, {"x": 60, "y": 60}, {"x": 0, "y": 60}]}]}, "h": 40}}},

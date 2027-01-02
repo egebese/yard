@@ -81,6 +81,8 @@ Creep can be shown in a day with more weight: `proof` is the weight that, borne 
 | Beams and shelves by hand | Bending within 5 %, stress within 12 %, on the surface as well |
 | A column held at its foot, by Euler's formula | Bows out within 5 % of it |
 | Two other finite element programs, NGSolve and scikit-fem, on a solid bar held at one end | 0.376 mm to their 0.375, which is also the textbook's |
+| A third one, [GFEM](https://github.com/gokayfem/GFEM), on solid PLA printed flat, upright, on its side and tilted: a bar, an arm that twists, an L-bracket | Bends within 1.1 % of it, whichever way the layers lie; stress within 2 %, but in the bracket's sharp inner corner 5 to 7 % less than it says |
+| The same, a bar with 2 mm of skin around 25 % grid, the infill as one even stuff in both | Bending and stress within 0.5 % |
 | Another program that knows nothing of Yard, every wall and line of infill in place, 0.5 mm bricks: L-bracket on a bolt | 0.71 mm to its 0.69 solid; 3.43 to 3.54 at 15 % grid; same weakest place |
 | The same: wall hook on two screws | 0.167 mm to 0.167 solid; 0.221 to 0.235 at 6 walls 25 %; 0.433 to 0.423 at 2 walls 15 % |
 | 30 kinds of hollow PLA bars, bent to breaking [9]; only the plastic's strength taken from their solid ones | 0.91 of the measured strength on average, 0.68 to 1.25 at the extremes. The skin's 0.72 was chosen on these bars |
@@ -92,7 +94,7 @@ So the bending is right, bars come out near, and real shapes broke at 1.5 to 7 t
 
 **Not in it:** blows and drops, threads, inserts, glue, the wall and its anchors, snap-fits, solvents (PC and ABS crack), sun, wet nylon beyond room moisture, bad layers from a cold or moist print. Filament with fibres is taken for its plain plastic.
 
-`crates/yard-physics/tests/tests.rs` holds these comparisons. A change of a number here needs a source and those tests.
+`crates/yard-physics/tests/tests.rs` holds these comparisons. `gfem.cjs` beside it works GFEM's numbers out again. A change of a number here needs a source and those tests.
 
 ## Making a part lighter
 

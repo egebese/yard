@@ -21,8 +21,12 @@ use crate::{G, bail, bounds, chosen};
 pub const BOXES: f64 = 22_000.0;
 /// For comparing, and for seeing whether finer boxes change the answer.
 pub const FEWER: f64 = 7_000.0;
+/// Enough to see about where something leans on its wall, which takes many tries: each finer grid then starts from that.
+pub const SKETCH: f64 = 2_000.0;
 /// Holes up to this wide take screws.
 const WIDEST_SCREW: f64 = 12.0;
+/// What leans on the wall is found when another try changes nothing by more than this share.
+const SETTLED: f64 = 0.005;
 /// Boxes this many times bigger than would do for a single block say nothing about it any more.
 const COARSE: f64 = 6.0;
 /// Slender parts bow out before the weight that would do it to perfectly straight ones: only this share of that counts.
@@ -197,6 +201,14 @@ impl<'a> Test<'a> {
             bail!("nothing to test: only moving parts are left, pick them to test them");
         }
         Ok(Test { pieces, screws: screws(&parts, toward), parts, req, toward, span, volume })
+    }
+
+    /// Whether what holds it is at a wall that it may lean on.
+    pub fn may_lean(&self) -> bool {
+        match &self.req.hold {
+            Pick::Named(name) => name == "screws",
+            Pick::Near { .. } => true,
+        }
     }
 
     pub fn made(&self, printing: &Printing) -> Made {
@@ -447,16 +459,43 @@ impl Model {
             Some(same) => same.clone(),
             None => own(&leans)?,
         };
+        // What the parts themselves answer with, apart from the wall.
+        let own_force = |moves: &Col<f64>, leans: &[bool]| {
+            let mut out = force.clone();
+            self.wall.iter().zip(leans).filter(|(_, on)| **on).for_each(|(w, _)| out[w.at] -= self.hard * moves[w.at]);
+            out
+        };
+        let most = |moves: &Col<f64>| moves.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
         let mut solved = solver.factor.solve(force);
-        for _ in 0..8 {
+        let mut answers = own_force(&solved, &leans);
+        for _ in 0..20 {
             let now = self.leaning(&solved);
-            let changed = now.iter().zip(&leans).filter(|(a, b)| a != b).count();
-            if changed * 50 <= now.len() {
+            if now == leans {
                 break;
             }
             leans = now;
             solver = own(&leans)?;
-            solved = solver.factor.solve(force);
+            let next = solver.factor.solve(force);
+            let step = &next - &solved;
+            let stiff = own_force(&next, &leans) - &answers;
+            // Going all the way there would throw it from one wrong set of nodes to the next. It goes as far as the work it takes gets less: there what pulls it on and what holds it back are even.
+            let (along, more) = (0..step.nrows()).fold((0.0, 0.0), |(a, b), i| (a + step[i] * (answers[i] - force[i]), b + step[i] * stiff[i]));
+            let pull = |t: f64| along + t * more + self.wall.iter().map(|w| (w.way * (solved[w.at] + t * step[w.at])).max(0.0) * w.way * step[w.at]).sum::<f64>() * self.hard;
+            let far = if pull(1.0) <= 0.0 {
+                1.0
+            } else {
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..30 {
+                    let mid = (lo + hi) / 2.0;
+                    if pull(mid) < 0.0 { lo = mid } else { hi = mid }
+                }
+                hi
+            };
+            solved += faer::Scale(far) * &step;
+            answers += faer::Scale(far) * &stiff;
+            if far * most(&step) < SETTLED * most(&solved) {
+                break;
+            }
         }
         Ok(Bent { solver: Some(solver), ..self.bent(&solved, &leans)? })
     }
@@ -853,8 +892,10 @@ pub fn judge(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing
         let bent = model.press(&pressed, toward, newtons, like)?;
         Ok((model, bent))
     };
-    // Rough boxes tell in a moment where it leans on the wall, and are good enough to compare with.
-    let rough = bend(&made, FEWER, None)?;
+    // Where it does not do, the next finds out by itself.
+    let sketch = test.may_lean().then(|| bend(&made, SKETCH, None).ok()).flatten();
+    // Rough boxes are good enough to compare with.
+    let rough = bend(&made, FEWER, sketch.as_ref().map(|s| &s.1))?;
     let (rough_model, rough_bent) = &rough;
     let reached_under = |model: &Model, at: DVec3| -> Vec<usize> { model.under(at, req.foot).into_iter().filter(|i| model.reached[*i]).collect() };
     let tried = rough_model.slips(rough_bent, toward);

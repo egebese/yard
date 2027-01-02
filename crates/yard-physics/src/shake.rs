@@ -9,7 +9,7 @@ use glam::{DMat3, DVec3};
 use yard_kernel::{Piece, Result};
 use yard_model::{Doc, LoadField, LoadRequest, Printing, ShakeRequest, ShakeResult, Swing};
 
-use crate::load::{BOXES, FEWER, Model, Test, failed, surface};
+use crate::load::{BOXES, Bent, FEWER, Model, SKETCH, Test, failed, surface};
 use crate::plastic::grams;
 use crate::{G, bail};
 
@@ -140,13 +140,18 @@ pub fn shake(doc: &Doc, pieces: &[Piece], req: &ShakeRequest, printing: &Printin
         }
         force
     };
-    // What its weight presses against the wall stays there while it swings a little. Rough boxes tell in a moment where.
-    let rough = test.model(&made, FEWER)?;
-    let (weights_rough, rider) = set(&rough)?;
-    let rests = rough.settle(&weigh(&rough, &weights_rough, &rider), None)?;
-    let model = test.model(&made, BOXES)?;
-    let (weights, rider) = set(&model)?;
-    let rests = model.settle(&weigh(&model, &weights, &rider), Some(&rests))?;
+    let rest = |boxes: f64, like: Option<&Bent>| {
+        let model = test.model(&made, boxes)?;
+        let (weights, rider) = set(&model)?;
+        let rests = model.settle(&weigh(&model, &weights, &rider), like)?;
+        Ok::<_, yard_kernel::Error>((model, weights, rider, rests))
+    };
+    // What its weight presses against the wall stays there while it swings a little. Rough boxes tell in a moment about where.
+    let mut like = None;
+    for boxes in [SKETCH, FEWER].into_iter().filter(|_| test.may_lean()) {
+        like = rest(boxes, like.as_ref()).ok().map(|r| r.3).or(like);
+    }
+    let (model, weights, rider, rests) = rest(BOXES, like.as_ref())?;
     let Some(solver) = rests.solver else { return Err(failed()) };
 
     // Newtons, mm and seconds go with tonnes.

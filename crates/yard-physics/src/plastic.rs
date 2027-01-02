@@ -172,7 +172,7 @@ pub struct Inside {
     turn: DQuat,
     base: f64,
     thick: f64,
-    layers: Vec<Vec<Vec<[f64; 2]>>>,
+    layers: Vec<Strips>,
     /// mm³ of the part that is infill.
     pub volume: f64,
 }
@@ -200,20 +200,20 @@ impl Inside {
         let steps = |deep: f64| (deep / thick).round().max(1.0) as i64;
         let (over, under) = (steps(p.top), steps(p.bottom));
         let mut volume = 0.0;
-        let layers: Vec<Vec<Vec<[f64; 2]>>> = (0..count)
+        let layers: Vec<Strips> = (0..count)
             .map(|k| {
                 let mut core = cuts[k as usize].offset(-p.side, JoinType::Miter, 2.0, 0);
                 for to in [k + over, k + (over + 1) / 2, k - under, k - (under + 1) / 2] {
                     match usize::try_from(to).ok().and_then(|to| cuts.get(to)) {
                         Some(cut) if !core.is_empty() => core = core.intersection(cut),
-                        _ => return Vec::new(),
+                        _ => return Strips::default(),
                     }
                 }
                 volume += core.area() * thick;
-                core.to_polygons()
+                Strips::new(&core.to_polygons())
             })
             .collect();
-        layers.iter().any(|l| !l.is_empty()).then_some(Inside { turn, base: lo.z, thick, layers, volume })
+        layers.iter().any(|l| !l.edges.is_empty()).then_some(Inside { turn, base: lo.z, thick, layers, volume })
     }
 
     pub fn sparse(&self, p: DVec3) -> bool {
@@ -222,19 +222,47 @@ impl Inside {
         if k < 0.0 {
             return false;
         }
-        self.layers.get(k as usize).is_some_and(|loops| {
-            let mut inside = false;
-            for l in loops {
-                let mut a = l[l.len() - 1];
-                for b in l {
-                    if (a[1] > q.y) != (b[1] > q.y) && q.x < (b[0] - a[0]) * (q.y - a[1]) / (b[1] - a[1]) + a[0] {
-                        inside = !inside;
-                    }
-                    a = *b;
+        self.layers.get(k as usize).is_some_and(|l| l.within(q.x, q.y))
+    }
+}
+
+/// Polygons cut into strips, so that asking whether a point is within looks only at the edges beside it.
+#[derive(Default)]
+struct Strips {
+    from: f64,
+    high: f64,
+    /// The edges in each strip, from one point to the next.
+    edges: Vec<Vec<[[f64; 2]; 2]>>,
+}
+
+impl Strips {
+    fn new(loops: &[Vec<[f64; 2]>]) -> Strips {
+        let points = || loops.iter().flatten().map(|p| p[1]);
+        let (from, to) = (points().fold(f64::INFINITY, f64::min), points().fold(f64::NEG_INFINITY, f64::max));
+        if from >= to || !from.is_finite() {
+            return Strips::default();
+        }
+        let count = points().count().div_ceil(4).clamp(1, 512);
+        let high = (to - from) / count as f64;
+        let mut edges = vec![Vec::new(); count];
+        for l in loops {
+            for (i, b) in l.iter().enumerate() {
+                let a = l[(i + l.len() - 1) % l.len()];
+                let strip = |y: f64| (((y - from) / high) as usize).min(count - 1);
+                for s in &mut edges[strip(a[1].min(b[1]))..=strip(a[1].max(b[1]))] {
+                    s.push([a, *b]);
                 }
             }
-            inside
-        })
+        }
+        Strips { from, high, edges }
+    }
+
+    fn within(&self, x: f64, y: f64) -> bool {
+        if y < self.from {
+            return false;
+        }
+        let crossed = |[a, b]: &&[[f64; 2]; 2]| (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0];
+        self.edges.get(((y - self.from) / self.high) as usize).is_some_and(|edges| edges.iter().filter(crossed).count() % 2 == 1)
     }
 }
 
@@ -269,6 +297,18 @@ mod tests {
         let slant = DQuat::from_rotation_arc(DVec3::Z, DVec3::new(1.0, 0.0, 1.0).normalize());
         let want = 4.0 / (1.0 / 2600.0 + 1.0 / 1500.0 + 1.0 / shear(1500.0) - 2.0 * POISSON / 2600.0);
         assert!((pulled(&turned(&own, slant)) - want).abs() < 1e-6 * want);
+    }
+
+    #[test]
+    fn strips_know_what_is_within() {
+        let square = |c: f64, r: f64| vec![[c - r, c - r], [c + r, c - r], [c + r, c + r], [c - r, c + r]];
+        let mut hole = square(5.0, 2.0);
+        hole.reverse();
+        let s = Strips::new(&[square(5.0, 5.0), hole, square(20.0, 1.0)]);
+        for (x, y, want) in [(1.0, 5.0, true), (5.0, 5.0, false), (9.0, 1.0, true), (5.0, 8.0, true), (12.0, 5.0, false), (20.0, 20.5, true), (20.0, 15.0, false), (1.0, -1.0, false), (1.0, 30.0, false)] {
+            assert_eq!(s.within(x, y), want, "{x} {y}");
+        }
+        assert!(!Strips::new(&[]).within(0.0, 0.0));
     }
 
     /// The simple formulas against single cells of infill worked out in full: shares of the plastic's stiffness.

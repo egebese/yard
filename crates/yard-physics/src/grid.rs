@@ -107,16 +107,69 @@ pub fn slopes(size: DVec3) -> Slopes {
     out
 }
 
-/// Where to cut along one axis: at flat faces and under their skin, biggest first, and evenly in between. Each comes with its place, its area and how near another cut may be.
-fn cuts(faces: &mut [(f64, f64, f64)], span: [f64; 2], step: f64) -> Vec<f64> {
-    faces.sort_by(|a, b| b.1.total_cmp(&a.1));
+/// The flat faces of parts across each axis: where boxes had best end.
+pub struct Faces([Vec<Face>; 3]);
+
+struct Face {
+    at: f64,
+    area: f64,
+    /// How thick the skin is that ends here; `None` at the outside itself.
+    skin: Option<f64>,
+}
+
+impl Faces {
+    pub fn new(parts: &[&Piece], insides: &[Option<Inside>], printing: &Printing) -> Faces {
+        let mut faces: [Vec<Face>; 3] = Default::default();
+        for (p, inside) in parts.iter().zip(insides) {
+            let mut flat: [HashMap<(i64, bool), f64>; 3] = Default::default();
+            let (props, n, idx) = p.solid.to_mesh_f64();
+            for t in idx.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|i| DVec3::from_slice(&props[i as usize * n..]));
+                let cross = (b - a).cross(c - a);
+                if let Some(i) = (0..3).find(|i| cross[*i].abs() > 0.9999 * cross.length()) {
+                    *flat[i].entry(((a[i] * 1000.0).round() as i64, cross[i] > 0.0)).or_default() += cross.length();
+                }
+            }
+            for (axis, (all, own)) in faces.iter_mut().zip(flat).enumerate() {
+                for ((at, out), area) in own {
+                    let at = at as f64 / 1000.0;
+                    all.push(Face { at, area, skin: None });
+                    if inside.is_some() {
+                        let up = p.bed.map_or(DVec3::Z, |bed| bed.inverse() * DVec3::Z)[axis] * if out { 1.0 } else { -1.0 };
+                        let deep = if up > 0.99 {
+                            printing.top
+                        } else if up < -0.99 {
+                            printing.bottom
+                        } else {
+                            printing.side
+                        };
+                        all.push(Face { at: if out { at - deep } else { at + deep }, area: 0.5 * area, skin: Some(deep) });
+                    }
+                }
+            }
+        }
+        for axis in &mut faces {
+            axis.sort_by(|a, b| b.area.total_cmp(&a.area).then(a.at.total_cmp(&b.at)));
+        }
+        Faces(faces)
+    }
+
+    /// Where to cut for boxes of about the size `step`: at the biggest faces first, and evenly in between.
+    pub fn lines(&self, span: [DVec3; 2], step: DVec3) -> [Vec<f64>; 3] {
+        std::array::from_fn(|i| cuts(&self.0[i], [span[0][i], span[1][i]], step[i]))
+    }
+}
+
+fn cuts(faces: &[Face], span: [f64; 2], step: f64) -> Vec<f64> {
     let mut at = vec![span[0], span[1]];
-    for (p, _, room) in faces.iter() {
-        if *p > span[0] && *p < span[1] && at.iter().all(|q| (p - q).abs() > *room) {
-            at.push(*p);
+    for f in faces.iter().filter(|f| f.at > span[0] && f.at < span[1]) {
+        // How near another cut may be. Kept in order, so only the two beside it matter.
+        let room = f.skin.map_or(step / 3.0, |deep| (step / 3.0).min(0.6 * deep));
+        let next = at.partition_point(|q| *q < f.at).clamp(1, at.len() - 1);
+        if f.at - at[next - 1] > room && at[next] - f.at > room {
+            at.insert(next, f.at);
         }
     }
-    at.sort_by(f64::total_cmp);
     let mut out = vec![at[0]];
     for w in at.windows(2) {
         let n = ((w[1] - w[0]) / step).ceil().max(1.0) as usize;
@@ -175,36 +228,11 @@ impl Grid {
 
     /// Cuts the parts into boxes of about the size `step`. `insides` has where each is infill.
     pub fn new(parts: &[&Piece], insides: &[Option<Inside>], printing: &Printing, span: [DVec3; 2], step: DVec3) -> Grid {
-        let mut faces: [Vec<(f64, f64, f64)>; 3] = Default::default();
-        for (p, inside) in parts.iter().zip(insides) {
-            let mut flat: [HashMap<(i64, bool), f64>; 3] = Default::default();
-            let (props, n, idx) = p.solid.to_mesh_f64();
-            for t in idx.as_chunks::<3>().0 {
-                let [a, b, c] = t.map(|i| DVec3::from_slice(&props[i as usize * n..]));
-                let cross = (b - a).cross(c - a);
-                if let Some(i) = (0..3).find(|i| cross[*i].abs() > 0.9999 * cross.length()) {
-                    *flat[i].entry(((a[i] * 1000.0).round() as i64, cross[i] > 0.0)).or_default() += cross.length();
-                }
-            }
-            for (axis, (all, own)) in faces.iter_mut().zip(flat).enumerate() {
-                for ((at, out), area) in own {
-                    let at = at as f64 / 1000.0;
-                    all.push((at, area, step[axis] / 3.0));
-                    if inside.is_some() {
-                        let up = p.bed.map_or(DVec3::Z, |bed| bed.inverse() * DVec3::Z)[axis] * if out { 1.0 } else { -1.0 };
-                        let deep = if up > 0.99 {
-                            printing.top
-                        } else if up < -0.99 {
-                            printing.bottom
-                        } else {
-                            printing.side
-                        };
-                        all.push((if out { at - deep } else { at + deep }, 0.5 * area, (step[axis] / 3.0).min(0.6 * deep)));
-                    }
-                }
-            }
-        }
-        let lines: [Vec<f64>; 3] = std::array::from_fn(|i| cuts(&mut faces[i], [span[0][i], span[1][i]], step[i]));
+        Self::filled(parts, insides, Faces::new(parts, insides, printing).lines(span, step))
+    }
+
+    /// The boxes between `lines` that the parts fill.
+    pub fn filled(parts: &[&Piece], insides: &[Option<Inside>], lines: [Vec<f64>; 3]) -> Grid {
         let [nx, ny, nz] = Self::counts(&lines);
         // How much of each box is filled, from the lengths of four upright lines through it inside each part.
         let mut best: Vec<(f64, f64, u32)> = vec![(0.0, 0.0, 0); nx * ny * nz];

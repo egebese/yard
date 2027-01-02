@@ -390,6 +390,11 @@ fn what_can_not_be_judged_is_refused() {
     let (doc, pieces) = scene(json!([cube("a", [20.0, 20.0, 20.0], [0.0, 0.0, 0.0])]));
     let ask = |req: Value| yard_physics::load(&doc, &pieces, &serde_json::from_value(req).unwrap(), &strong()).map(|_| ()).unwrap_err().0;
     assert!(ask(json!({"hold": "screws"})).contains("no screw holes"));
+    // So many skins that boxes can't get few enough: said, not tried for ever.
+    let ops: Vec<Value> = (0..200).map(|i| cube(&format!("c{i}"), [7.0, 6.0 + 0.031 * i as f64, 8.0 + 0.047 * i as f64], [(i % 20) as f64 * 7.013, (i / 20) as f64 * 13.37, 0.217 * i as f64])).collect();
+    let (doc, pieces) = scene(json!(ops));
+    let e = yard_physics::load(&doc, &pieces, &serde_json::from_value(json!({"kg": 1})).unwrap(), &strong()).unwrap_err().0;
+    assert!(e.contains("too much detail"), "{e}");
     assert!(ask(json!({"kg": 0})).contains("above 0"));
     assert!(ask(json!({"toward": [0, 0, 0]})).contains("direction"));
     assert!(ask(json!({"warmth": 900})).contains("warmest"));

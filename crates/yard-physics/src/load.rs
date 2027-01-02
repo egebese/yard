@@ -13,7 +13,7 @@ use glam::{DQuat, DVec3};
 use yard_kernel::{Bore, Piece, Result};
 use yard_model::{Allowed, Break, Doc, Env, Lasts, LoadField, LoadPart, LoadRequest, LoadResult, MATERIALS, Material, MeshData, Op, Pick, Printing, Proof, Screw, Slipped, Stakes, Try, euler};
 
-use crate::grid::{CORNERS, EIGHTHS, Element, Grid, corner};
+use crate::grid::{CORNERS, EIGHTHS, Element, Faces, Grid, corner};
 use crate::plastic::{Inside, REACH, Stuff, Used};
 use crate::{G, bail, bounds, chosen};
 
@@ -23,6 +23,8 @@ const BOXES: f64 = 22_000.0;
 const FEWER: f64 = 7_000.0;
 /// Holes up to this wide take screws.
 const WIDEST_SCREW: f64 = 12.0;
+/// Boxes this many times bigger than would do for a single block say nothing about it any more.
+const COARSE: f64 = 6.0;
 /// Slender parts bow out before the weight that would do it to perfectly straight ones: only this share of that counts.
 const STRAIGHT: f64 = 1.0 / 3.0;
 /// Further than this share of its size a thing must not bend: it would no longer be what was worked out.
@@ -170,15 +172,29 @@ pub fn screws(parts: &[&Piece], toward: DVec3) -> Vec<Bore> {
 }
 
 impl Test<'_> {
-    fn grid(&self, made: &Made, boxes: f64) -> (Grid, f64) {
+    fn grid(&self, made: &Made, boxes: f64) -> Result<(Grid, f64)> {
         let insides: Vec<Option<Inside>> = self.parts.iter().zip(&made.materials).zip(&made.beds).map(|((p, m), bed)| m.layers.and(*bed).and_then(|bed| Inside::new(&p.solid, bed, &made.printing))).collect();
         let mut step = (self.volume / boxes).cbrt();
-        let mut grid = Grid::new(&self.parts, &insides, &made.printing, self.span, DVec3::splat(step));
-        while grid.cells.len() as f64 > 1.8 * boxes {
+        let faces = Faces::new(&self.parts, &insides, &made.printing);
+        // Many parts have so many faces that boxes come out far smaller than asked: found out before any is filled, which is the work.
+        let mut share = (self.volume / (self.span[1] - self.span[0]).element_product()).min(1.0) / 2.0;
+        loop {
+            let lines = faces.lines(self.span, DVec3::splat(step));
+            let all = Grid::counts(&lines).map(|n| n as f64).iter().product::<f64>();
+            if all * share <= 1.8 * boxes && all <= 60.0 * boxes {
+                let grid = Grid::filled(&self.parts, &insides, lines);
+                if grid.cells.len() as f64 <= 1.8 * boxes {
+                    return Ok((grid, step));
+                }
+                // Now it is known how many of them are filled.
+                share = grid.cells.len() as f64 / all;
+            }
             step *= 1.2;
-            grid = Grid::new(&self.parts, &insides, &made.printing, self.span, DVec3::splat(step));
+            // The cuts under each skin stay however big the boxes get: with very many parts they alone are too many.
+            if step > COARSE * (self.volume / boxes).cbrt() {
+                bail!("this has too many parts or too much detail for one test: pick only what carries the weight and what holds it");
+            }
         }
-        (grid, step)
     }
 
     fn holds(&self, grid: &Grid, step: f64) -> Result<Holds> {
@@ -247,7 +263,7 @@ impl Test<'_> {
     }
 
     fn model(&self, made: &Made, boxes: f64) -> Result<Model> {
-        let (grid, step) = self.grid(made, boxes);
+        let (grid, step) = self.grid(made, boxes)?;
         self.model_of(made, grid, step)
     }
 

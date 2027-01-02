@@ -263,6 +263,8 @@ pub enum Break {
     Layers,
     /// The infill or its bond gives in.
     Infill,
+    /// Slender parts bow out sideways.
+    Bows,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -277,6 +279,8 @@ pub struct LoadResult {
     pub allowed: Allowed,
     /// The kg at which it first gives way when loaded for a moment: a poor print of it, and a good one.
     pub breaks: [f64; 2],
+    /// The kg at which slender parts would bow out sideways, loaded for a moment; `None` where nothing is pressed together.
+    pub bows: Option<f64>,
     /// The highest stress in the plastic, in MPa (von Mises), but for right beside what is held: there it only tells how fine the boxes are.
     pub stress: f64,
     pub how: Break,
@@ -317,6 +321,11 @@ pub enum Verdict {
 }
 
 impl LoadResult {
+    /// The kg it is rated for at the worst place tried.
+    pub fn least(&self) -> f64 {
+        self.slipped.as_ref().map_or(self.rated.unwrap_or(0.0), |s| s.rated)
+    }
+
     pub fn verdict(&self) -> Verdict {
         match self.rated {
             None => Verdict::Unrated,
@@ -382,6 +391,52 @@ pub struct LoadPart {
     /// The share of a poor print's strength that the weight uses; 1 is where it gives way.
     pub used: f64,
     pub how: Break,
+}
+
+/// `POST /api/lighten`: takes away what a flat printed part, like a hook, a bracket or an arm, does not need to carry its weight. Openings go straight through its layers, so it prints
+/// without supports. Starts looking and answers `LightenState`; it changes nothing by itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LightenRequest {
+    /// The weight and the use, as for the load test. `ids` names the part.
+    pub load: LoadRequest,
+    /// mm that everything left is thick, at least; else as thick as its walls fill.
+    pub strut: Option<f64>,
+    /// Keeps its outline, for a part that others touch: openings only inside it.
+    pub outline: bool,
+}
+
+/// How far a search is. `GET /api/lighten/{id}` answers it, `DELETE` stops the search; another one that starts does so too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LightenState {
+    /// Which search it is.
+    pub id: String,
+    /// The `State::path` and `State::rev` it looks at: what its edits are for, as `OpsRequest::only_at`.
+    pub path: String,
+    pub rev: u64,
+    pub running: bool,
+    /// Counts up with every shape tried.
+    pub step: u32,
+    /// Grams of plastic: of the part as it is, and of the shape tried now.
+    pub before: f64,
+    pub grams: f64,
+    /// The shape tried now: `GET /api/test/load/{id}`, `LoadField::encode` bytes.
+    pub shape: Option<String>,
+    pub found: Option<Lightened>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lightened {
+    /// Grams of plastic as sliced, without supports, before and after.
+    pub grams: [f64; 2],
+    /// Of the part as it was, at the worst place tried.
+    pub was_rated: f64,
+    /// The load test of the lighter part.
+    pub load: LoadResult,
+    /// The edits that make it.
+    pub fix: Vec<Op>,
+    pub notes: Vec<String>,
 }
 
 /// The surface of what was loaded, in the world, with what the load does to each point of it.

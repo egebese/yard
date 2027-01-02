@@ -104,6 +104,20 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Take away what a flat printed part does not need to carry its weight: openings straight through its layers, rated by Yard's standard. Takes about a minute
+    Lighten {
+        #[command(flatten)]
+        weight: Weight,
+        /// mm that everything left is thick, at least; default: as thick as its walls fill
+        #[arg(long)]
+        strut: Option<f64>,
+        /// Keep its outline: openings only inside it
+        #[arg(long)]
+        outline: bool,
+        /// Make the change; else only say what it would save
+        #[arg(long)]
+        apply: bool,
+    },
     /// Test how things hold up: load, tip or fall
     Test {
         #[command(subcommand)]
@@ -253,25 +267,8 @@ enum Cmd {
 enum Test {
     /// What may it carry? Bends objects as they are printed and used, and rates them by Yard's standard
     Load {
-        /// Comma-separated; default: everything that is not locked and has no motion
-        #[arg(long, default_value = "")]
-        ids: String,
-        #[arg(long)]
-        kg: f64,
-        /// Where, as x,y,z on the surface; default: spread over all that faces the weight
-        #[arg(long, allow_hyphen_values = true)]
-        at: Option<String>,
-        /// How wide the foot of the weight is
-        #[arg(long, default_value_t = 60.0)]
-        foot: f64,
-        /// The way it presses
-        #[arg(long, default_value = "0,0,-1", allow_hyphen_values = true)]
-        toward: String,
-        /// What is held still: screws (clamped at its screw holes, leaning on the wall), bottom, top, left, right, front or back, or around points: 4,0,40;4,0,78
-        #[arg(long, default_value = "bottom", allow_hyphen_values = true)]
-        hold: String,
         #[command(flatten)]
-        service: Service,
+        weight: Weight,
         #[arg(long)]
         json: bool,
     },
@@ -318,6 +315,42 @@ enum Test {
         #[arg(long, default_value_t = 3.0)]
         seconds: f64,
     },
+}
+
+fn point(p: Option<String>) -> Result<Option<[f64; 3]>> {
+    p.map(|p| numbers::<3>(&p)).transpose()
+}
+
+/// A weight on something, and what holds that.
+#[derive(Args)]
+struct Weight {
+    /// Comma-separated; default: everything that is not locked and has no motion
+    #[arg(long, default_value = "")]
+    ids: String,
+    #[arg(long)]
+    kg: f64,
+    /// Where, as x,y,z on the surface; default: spread over all that faces the weight
+    #[arg(long, allow_hyphen_values = true)]
+    at: Option<String>,
+    /// How wide the foot of the weight is
+    #[arg(long, default_value_t = 60.0)]
+    foot: f64,
+    /// The way it presses
+    #[arg(long, default_value = "0,0,-1", allow_hyphen_values = true)]
+    toward: String,
+    /// What is held still: screws (clamped at its screw holes, leaning on the wall), bottom, top, left, right, front or back, or around points: 4,0,40;4,0,78
+    #[arg(long, default_value = "bottom", allow_hyphen_values = true)]
+    hold: String,
+    #[command(flatten)]
+    service: Service,
+}
+
+impl Weight {
+    fn request(self) -> Result<LoadRequest> {
+        let Service { lasts, warmth, stakes, purpose, infill, walls, compare } = self.service;
+        let print = SliceChoices { purpose, infill, walls, ..SliceChoices::default() };
+        Ok(LoadRequest { ids: ids(&self.ids), kg: self.kg, at: point(self.at)?, foot: self.foot, toward: numbers(&self.toward)?, hold: held(&self.hold)?, lasts, warmth, stakes, print, compare })
+    }
 }
 
 /// What a loaded thing goes through, and how it is printed.
@@ -528,6 +561,33 @@ fn command(c: &Client, cmd: Cmd) -> Result<String> {
             if json { writeln!(text, "{}", serde_json::to_string_pretty(&r)?)? } else { simulation_text(&mut text, &s.doc, &r)? }
         }
         Cmd::Test { test } => return run_test(c, test),
+        Cmd::Lighten { weight, strut, outline, apply } => {
+            let load = weight.request()?;
+            let mut state: LightenState = c.post_for("lighten", &LightenRequest { load: load.clone(), strut, outline })?;
+            while state.running {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                state = c.get(&format!("lighten/{}", state.id))?;
+            }
+            if let Some(e) = state.error {
+                bail!("{e}");
+            }
+            let found = state.found.context("the search ended without an answer")?;
+            let [was, now] = found.grams;
+            writeln!(text, "{} g of plastic instead of {} g ({:.0} % less), without supports", figures(now), figures(was), 100.0 * (1.0 - now / was))?;
+            writeln!(text, "it was rated for {} kg at the worst place tried; now:", figures(found.was_rated))?;
+            let s: State = c.get("state")?;
+            load_text(&mut text, &s.doc, &load, &found.load)?;
+            for note in &found.notes {
+                writeln!(text, "note: {note}")?;
+            }
+            if apply {
+                let label = "Make it lighter".to_owned();
+                let done: OpResult = c.post_for("ops", &OpsRequest { ops: found.fix, author: "agent".into(), label, coalesce: None, only_at: Some(OnlyAt { path: state.path, rev: state.rev }) })?;
+                writeln!(text, "done as one step that `undo` takes back; changed: {}", done.ids.join(", "))?;
+            } else {
+                writeln!(text, "nothing is changed yet: the same with --apply does it")?;
+            }
+        }
         Cmd::Render { view, ids, overhang, clip, pose, place, no_person, size, out } => {
             let (w, h) = size.split_once('x').ok_or_else(|| anyhow!("size is like 1200x900"))?;
             let options = render::RenderOptions { view: serde_json::from_value(view.into())?, ids, overhang, clip, pose, place, person: !no_person, w: w.parse()?, h: h.parse()? };
@@ -731,6 +791,7 @@ fn load_text(text: &mut String, doc: &Doc, req: &LoadRequest, r: &LoadResult) ->
         Break::Through => "the plastic itself gives way",
         Break::Layers => "the layers come apart",
         Break::Infill => "the infill gives in",
+        Break::Bows => "slender parts bow out sideways, the most strained place being",
     };
     writeln!(text, "loaded for a moment it first gives way at {} kg (poor print) to {} kg (good print): {how} at {}", figures(r.breaks[0]), figures(r.breaks[1]), place(r.weakest_at))?;
     writeln!(text, "{} kg put up to {} MPa into the plastic", n(r.kg), figures(r.stress))?;
@@ -775,12 +836,9 @@ fn figures(v: f64) -> String {
 fn run_test(c: &Client, test: Test) -> Result<String> {
     let mut text = String::new();
     let s = c.state()?;
-    let point = |p: Option<String>| p.map(|p| numbers::<3>(&p)).transpose();
     match test {
-        Test::Load { ids: list, kg, at, foot, toward, hold, service, json } => {
-            let Service { lasts, warmth, stakes, purpose, infill, walls, compare } = service;
-            let print = SliceChoices { purpose, infill, walls, ..SliceChoices::default() };
-            let req = LoadRequest { ids: ids(&list), kg, at: point(at)?, foot, toward: numbers(&toward)?, hold: held(&hold)?, lasts, warmth, stakes, print, compare };
+        Test::Load { weight, json } => {
+            let req = weight.request()?;
             let r: LoadResult = c.post_for("test/load", &req)?;
             if json {
                 return Ok(serde_json::to_string(&r)? + "\n");

@@ -310,6 +310,22 @@ fn the_weak_arm_is_found_beside_a_longer_one() {
     assert_eq!(r.verdict(), Verdict::IfItStays);
 }
 
+/// Euler: a column held at its foot bows out at π²EI / (2L)². It does so long before the plastic gives way.
+#[test]
+fn a_slender_column_bows_out() {
+    let (doc, pieces) = scene(json!([{"op": "add", "node": {"id": "post", "material": "acrylic", "pos": [0, 0, 0], "shape": {"kind": "box", "size": [6, 3, 120]}}}]));
+    let r = load(&doc, &pieces, json!({"kg": 0.2, "hold": "bottom", "lasts": "moments"}), strong());
+    let euler = std::f64::consts::PI.powi(2) * 3000.0 * (6.0 * 27.0 / 12.0) / 240.0f64.powi(2) / 9.81;
+    about(r.bows.unwrap(), euler, 0.05);
+    assert_eq!(r.how, Break::Bows);
+    about(r.rated.unwrap(), euler / 3.0, 0.06);
+    // A stout one breaks first, and what is only pulled never bows.
+    let (doc, pieces) = scene(json!([{"op": "add", "node": {"id": "post", "material": "acrylic", "pos": [0, 0, 0], "shape": {"kind": "box", "size": [30, 30, 60]}}}]));
+    assert_ne!(load(&doc, &pieces, json!({"kg": 1, "hold": "bottom"}), strong()).how, Break::Bows);
+    let hung = load(&doc, &pieces, json!({"kg": 1, "hold": "top", "toward": [0, 0, -1]}), strong());
+    assert!(hung.bows.is_none_or(|kg| kg > 20.0 * hung.breaks[1]), "{:?}", hung.bows);
+}
+
 /// Held by screws it leans on the wall, which only pushes: still everything grows with the weight.
 #[test]
 fn another_weight_needs_no_other_test() {
@@ -329,6 +345,44 @@ fn another_weight_needs_no_other_test() {
             about(a, b, 1e-6);
         }
     }
+}
+
+/// An arm held at one end is far too stout for its weight: a good part of it can go, and what the edits make is still enough, in one piece and printable.
+#[test]
+fn an_arm_gets_lighter_and_still_holds() {
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        {"op": "add", "node": {"id": "arm", "material": "pla", "rot": [90, 0, 0], "print": {"apart": [0, 0, 0]}, "shape": {"kind": "box", "size": [120, 40, 10]}}},
+        {"op": "add", "node": {"id": "plank", "material": "steel", "pos": [0, 200, 0], "print": "never", "shape": {"kind": "box", "size": [100, 4, 40]}}},
+    ]))
+    .unwrap();
+    let (mut kernel, mut doc) = (Kernel::new(std::env::temp_dir()), Doc::new("t"));
+    apply(&mut doc, &ops, &mut |d, id| kernel.bounds(d, id).map_err(|e| Error::Invalid(e.0))).unwrap();
+    let pieces = kernel.pieces(&doc).unwrap();
+    let mut look = |req: Value, watch: &mut dyn FnMut(yard_physics::Tried) -> bool| yard_physics::lighten(&mut kernel, &doc, &pieces, &serde_json::from_value(req).unwrap(), &strong(), watch);
+    let ask = |ids: &str, kg: f64| json!({"load": {"ids": [ids], "kg": kg, "at": [58, 0, 20], "foot": 8, "hold": "left"}});
+    // What is not printed, or too weak already, or to be stopped, is said so.
+    assert!(look(ask("plank", 0.1), &mut |_| true).unwrap_err().0.contains("not printed"));
+    assert!(look(ask("arm", 90.0), &mut |_| true).unwrap_err().0.contains("make it stronger first"));
+    assert_eq!(look(ask("arm", 0.6), &mut |_| false).unwrap_err().0, "stopped");
+
+    let mut shapes = Vec::new();
+    let found = look(ask("arm", 0.6), &mut |t| {
+        shapes.push(t.grams);
+        true
+    })
+    .unwrap();
+    let [was, now] = found.grams;
+    assert!(now < 0.9 * was && shapes.len() > 5 && shapes[0] == was, "{now} of {was}");
+    assert_eq!(found.load.verdict(), Verdict::Enough);
+    apply(&mut doc, &found.fix, &mut |d, id| kernel.bounds(d, id).map_err(|e| Error::Invalid(e.0))).unwrap();
+    let after = kernel.pieces(&doc).unwrap();
+    let light = after.iter().find(|p| p.id != "plank").unwrap();
+    assert_eq!(light.solid.decompose().len(), 1);
+    let r = load(&doc, &after, json!({"ids": ["arm"], "kg": 0.6, "at": [58, 0, 20], "foot": 8, "hold": "left"}), strong());
+    assert_eq!(r.verdict(), Verdict::Enough);
+    about(r.least(), found.load.least(), 0.01);
+    let report = kernel.check(&doc).unwrap();
+    assert!(!report.issues.iter().any(|i| i.code == "thin_wall" || i.code == "loose_parts"), "{:?}", report.issues);
 }
 
 #[test]

@@ -139,6 +139,51 @@ pub fn apply(doc: &mut Doc, ops: &[Op], bounds: Bounds<'_>) -> Result<OpResult, 
     Ok(OpResult { ids: touched })
 }
 
+/// What `op` does, in words for someone who watches: "Adding Upper screw". `ids` are the objects it touched, `after` is the scene with it and `before` without. `None` when there is nothing to see.
+pub fn told(op: &Op, ids: &[String], before: &Doc, after: &Doc) -> Option<String> {
+    let names = |ids: &[String]| {
+        let name = |id: &String| after.node(id).or_else(|| before.node(id)).map_or_else(|| id.clone(), |n| n.name.clone());
+        match ids {
+            [] => String::new(),
+            [one] => name(one),
+            [one, rest @ ..] => format!("{} and {} more", name(one), rest.len()),
+        }
+    };
+    Some(match op {
+        Op::Add { node } if node.hole => format!("Marking the hole {}", names(ids)),
+        Op::Add { .. } => format!("Adding {}", names(ids)),
+        Op::Set { id, patch } => {
+            let has = |key: &str| patch.get(key).is_some();
+            let what = if has("shape") {
+                "Shaping"
+            } else if has("mods") {
+                "Finishing"
+            } else if has("pos") || has("rot") || has("scale") {
+                "Placing"
+            } else if has("color") || has("material") {
+                "Colouring"
+            } else if has("hole") || has("hidden") {
+                "Changing"
+            } else {
+                return None;
+            };
+            format!("{what} {}", names(std::slice::from_ref(id)))
+        }
+        Op::Remove { ids } => format!("Taking away {}", names(ids)),
+        Op::Duplicate { ids, .. } => format!("Copying {}", names(ids)),
+        Op::Move { ids, .. } => format!("Moving {}", names(ids)),
+        Op::Rotate { ids, .. } => format!("Turning {}", names(ids)),
+        Op::Group { ids: members, .. } if members.iter().any(|id| before.node(id).is_some_and(|n| n.hole)) => format!("Cutting the holes into {}", names(ids)),
+        Op::Group { .. } => format!("Joining {}", names(ids)),
+        Op::Ungroup { id } => format!("Taking {} apart", names(std::slice::from_ref(id))),
+        Op::Reparent { id, .. } => format!("Placing {}", names(std::slice::from_ref(id))),
+        Op::Align { ids, .. } => format!("Lining up {}", names(ids)),
+        Op::Drop { ids } => format!("Setting down {}", names(ids)),
+        Op::Motion { motion } => format!("Letting {} move", motion.name),
+        Op::Param { .. } | Op::Dim { .. } | Op::RemoveDim { .. } | Op::RemoveMotion { .. } | Op::Printer { .. } | Op::Rename { .. } => return None,
+    })
+}
+
 fn one(doc: &mut Doc, op: &Op, bounds: Bounds<'_>) -> Result<Vec<String>, Error> {
     let env = Env::new(&doc.params)?;
     match op {

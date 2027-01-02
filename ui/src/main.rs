@@ -7,6 +7,7 @@ mod engine;
 mod fields;
 mod icons;
 mod inspector;
+mod live;
 mod net;
 mod outline;
 mod print;
@@ -57,6 +58,7 @@ fn App() -> impl IntoView {
     let s = Store::install(breadth());
     widgets::install_tooltips();
     net::connect(0);
+    live::guard();
     Effect::new(move |_| s.post_selection());
     // Showing only what prints needs something to leave out and something left. Without either it goes off, and says so where the view would else be empty.
     Effect::new(move |_| {
@@ -192,12 +194,19 @@ fn App() -> impl IntoView {
 fn Status() -> impl IntoView {
     let s = store();
     let loaded = move || s.state.with(Option::is_some);
+    // What the agent is at right now comes before what it did: the note says that when the pill has gone.
+    let live = Memo::new(move |_| s.building.with(Option::is_some) || s.doing.with(Option::is_some) || s.offer.with(Option::is_some));
+    // A batch of its edits is told once, not step by step.
+    let batch = Memo::new(move |_| s.building.with(|p| p.as_ref().map(|p| (p.batch, p.of))));
     view! {
         <div class="status" class:low=move || s.previewing.get() aria-live="polite">
+            <span class="hush">{move || batch.get().map(|(_, steps)| format!("The agent is building, in {steps} steps."))}</span>
             {move || {
                 if !s.connected.get() {
                     let text = if loaded() { "Connection lost. Reconnecting…" } else { "Connecting to Yard…" };
                     Some(view! { <span class="note lost"><span class="spin">{icon(icons::LOADER_CIRCLE)}</span>{text}</span> }.into_any())
+                } else if live.get() {
+                    Some(view! { <live::Pill /> }.into_any())
                 } else {
                     s.note.get().map(|(text, _)| view! { <span class="note agent">{icon(icons::BOT)}{text}</span> }.into_any())
                 }

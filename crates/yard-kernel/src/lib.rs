@@ -20,6 +20,11 @@ use yard_model::{Doc, DrawingOptions, Env, Format, Geometry, GroupOp, Material, 
 
 use body::Body;
 pub use body::display_mesh;
+
+/// The polygon of an outline as sketches have it, curves within about 5° per side.
+pub fn outline(of: &yard_model::Loop) -> Result<Vec<glam::DVec2>> {
+    Ok(sketch::Outline::new(of)?.polygon())
+}
 use import::Imported;
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -124,6 +129,15 @@ impl Kernel {
     /// Evaluates every object. Errors stay with their object.
     pub fn evaluate(&mut self, doc: &Doc) -> Result<BTreeMap<String, NodeEval>> {
         self.turn += 1;
+        let out = self.preview(doc)?;
+        let turn = self.turn;
+        self.cache.retain(|_, e| turn - e.used < KEEP);
+        self.imports.retain(|name, _| doc.nodes.iter().any(|n| matches!(&n.shape, Shape::Mesh { asset, .. } | Shape::Step { asset } if asset == name)));
+        Ok(out)
+    }
+
+    /// The same for a scene that is only passed through: it takes no cached result from the others.
+    pub fn preview(&mut self, doc: &Doc) -> Result<BTreeMap<String, NodeEval>> {
         let env = Env::new(&doc.params)?;
         let mut out = BTreeMap::new();
         for node in &doc.nodes {
@@ -149,9 +163,6 @@ impl Kernel {
                 },
             );
         }
-        let turn = self.turn;
-        self.cache.retain(|_, e| turn - e.used < KEEP);
-        self.imports.retain(|name, _| doc.nodes.iter().any(|n| matches!(&n.shape, Shape::Mesh { asset, .. } | Shape::Step { asset } if asset == name)));
         Ok(out)
     }
 

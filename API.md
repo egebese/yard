@@ -39,6 +39,8 @@ A failed request answers 4xx/5xx with `Failure`.
 | `GET /api/geometry/{id}` | `Geometry`: edges and faces of a CAD body, in its own space |
 | `GET /api/check` | `Report` |
 | `POST /api/simulate` | `SimulateRequest` → `Simulation`: how far each motion gets and what it hits |
+| `GET /ws`, `{"live": …}` | `WatchMessage`: what an agent does, for editors to show while it happens: how its edits came together step by step, what it is at, the load it tested, the search it started |
+| `POST /api/lighten` | `LightenRequest` → `LightenState`: starts looking for a lighter shape of one part; `GET /api/lighten/{id}` tells how far it is and what was found, `DELETE` stops it, as does another search. Changes nothing: `found.fix` has the edits, to be sent with `only_at` |
 | `POST /api/test/load` | `LoadRequest` → `LoadResult`: what the parts may carry by [STRENGTH.md](STRENGTH.md), in a few seconds; its coloured shape is `GET /api/test/load/{id}` (`LoadField::encode`) |
 | `POST /api/test/tip` | `TipRequest` → `TipResult` |
 | `POST /api/test/fall` | `FallRequest` → `FallResult`; its recording is `GET /api/test/fall/{id}` (`Frames::encode`) |

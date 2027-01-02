@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 use axum::body::Bytes;
@@ -16,7 +18,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, watch};
-use yard_kernel::Piece;
+use yard_kernel::{Kernel, Piece};
 use yard_model::*;
 use yard_render::Renderer;
 
@@ -32,9 +34,51 @@ pub struct App {
     renderer: Mutex<Option<Renderer>>,
     hosts: Mutex<Vec<mpsc::Sender<Utf8Bytes>>>,
     recordings: Mutex<Recordings>,
+    lightenings: Mutex<Lightenings>,
     pub desk: printing::Desk,
     /// What fal is doing, or has done, for projects that were open before.
     pub away: Mutex<HashMap<PathBuf, Vec<Job>>>,
+}
+
+/// A search for a lighter part, that runs beside everything else.
+struct Lightening {
+    id: String,
+    state: Mutex<LightenState>,
+    stop: AtomicBool,
+    /// When someone last asked how far it is.
+    asked: Mutex<Instant>,
+}
+
+/// The last searches, by id. Only one goes on at a time: each takes all of the machine.
+#[derive(Default)]
+struct Lightenings {
+    made: u64,
+    kept: VecDeque<Arc<Lightening>>,
+}
+
+impl Lightenings {
+    fn start(&mut self, path: String, rev: u64) -> Arc<Lightening> {
+        self.kept.iter().for_each(|l| l.stop.store(true, Ordering::Relaxed));
+        self.made += 1;
+        let id = self.made.to_string();
+        let state = LightenState { id: id.clone(), path, rev, running: true, ..LightenState::default() };
+        let run = Arc::new(Lightening { id, state: Mutex::new(state), stop: AtomicBool::new(false), asked: Mutex::new(Instant::now()) });
+        self.kept.push_back(run.clone());
+        if self.kept.len() > 4 {
+            self.kept.pop_front();
+        }
+        run
+    }
+
+    fn find(&self, id: &str) -> Option<Arc<Lightening>> {
+        self.kept.iter().find(|l| l.id == id).cloned()
+    }
+}
+
+impl Lightening {
+    fn state(&self) -> MutexGuard<'_, LightenState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// The last results of the tests that are too big for JSON, encoded, by id. Clients fetch theirs right away.
@@ -53,6 +97,7 @@ impl App {
             renderer: Mutex::new(None),
             hosts: Mutex::default(),
             recordings: Mutex::default(),
+            lightenings: Mutex::default(),
             away: Mutex::default(),
             desk: Default::default(),
         })
@@ -69,6 +114,9 @@ impl App {
     }
     fn recording(&self, id: &str) -> Option<Vec<u8>> {
         self.recordings.lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(i, _)| i == id).map(|(_, b)| b.clone())
+    }
+    fn lightenings(&self) -> MutexGuard<'_, Lightenings> {
+        self.lightenings.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// What a test needs of the project, which stays free for edits while the test runs.
     fn stage(&self) -> anyhow::Result<(u64, Doc, Vec<Piece>)> {
@@ -91,6 +139,10 @@ impl App {
     pub fn publish(&self) {
         let project = self.project();
         self.publish_locked(&project);
+    }
+    /// Lets open editors see what an agent does.
+    fn live(&self, live: Watch) {
+        let _ = self.view.send(serde_json::to_string(&WatchMessage { live }).expect("a message serialises").into());
     }
     fn publish_locked(&self, project: &Project) {
         let state = project.state(self.has_agent());
@@ -173,6 +225,8 @@ fn router(app: Arc<App>, port: u16, version: ServerVersion) -> Router {
         .route("/api/simulate", post(simulate))
         .route("/api/test/load", post(test_load))
         .route("/api/test/load/{id}", get(recording))
+        .route("/api/lighten", post(lighten))
+        .route("/api/lighten/{id}", get(lightening).delete(stop_lightening))
         .route("/api/test/tip", post(test_tip))
         .route("/api/test/fall", post(test_fall))
         .route("/api/test/fall/{id}", get(recording))
@@ -190,6 +244,7 @@ fn router(app: Arc<App>, port: u16, version: ServerVersion) -> Router {
         .route("/api/projects", get(projects).post(open_project))
         .merge(printing::routes())
         .fallback(get(page))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), doing))
         .layer(axum::middleware::from_fn_with_state(port, local_only))
         .layer(DefaultBodyLimit::max(300 << 20))
         .with_state(app)
@@ -257,14 +312,16 @@ async fn socket(ws: WebSocketUpgrade, Shared(app): Ctx) -> Response {
         let mut views = app.view.subscribe();
         loop {
             tokio::select! {
+                // How an agent built something is sent before the state that has it, and has to arrive so.
+                biased;
+                // Transient commands are not replayed for a lagging editor.
+                Ok(text) = views.recv() => if ws.send(Message::Text(text)).await.is_err() { return },
                 changed = states.changed() => {
                     let text = states.borrow_and_update().clone();
                     if changed.is_err() || ws.send(Message::Text(text)).await.is_err() {
                         return;
                     }
                 }
-                // Transient commands are not replayed for a lagging editor.
-                Ok(text) = views.recv() => if ws.send(Message::Text(text)).await.is_err() { return },
                 got = ws.recv() => match got {
                     None | Some(Err(_) | Ok(Message::Close(_))) => return,
                     _ => {}
@@ -286,7 +343,14 @@ async fn mesh(Shared(app): Ctx, UrlPath(hash): UrlPath<String>) -> Answer<Vec<u8
 async fn ops(Shared(app): Ctx, Json(req): Json<OpsRequest>) -> Answer<Json<OpResult>> {
     blocking(move || {
         let mut p = app.project();
+        let watched = (req.author == "agent" && app.view.receiver_count() > 0).then(|| (p.doc.clone(), req.ops.clone()));
         let r = p.apply(req)?;
+        if let Some((before, ops)) = watched {
+            let steps = p.story(&before, &ops, app.has_agent());
+            if !steps.is_empty() {
+                app.live(Watch::Build(steps));
+            }
+        }
         app.publish_locked(&p);
         Ok(Json(r))
     })
@@ -506,17 +570,118 @@ async fn simulate(Shared(app): Ctx, Json(req): Json<SimulateRequest>) -> Answer<
     .await
 }
 
-async fn test_load(Shared(app): Ctx, Json(req): Json<LoadRequest>) -> Answer<Json<LoadResult>> {
+/// How `choices` print what is in the scene; `pieces` become what they will be of.
+fn printed(doc: &Doc, pieces: &mut [Piece], choices: &SliceChoices) -> Printing {
+    let settings = slicer::settle(&doc.printer, None, choices, &[]);
+    // A filament chosen for the slice is what the parts will be of.
+    if let Some(m) = choices.material.as_deref().and_then(Material::named) {
+        pieces.iter_mut().filter(|p| p.bed.is_some() && p.material.layers.is_some()).for_each(|p| p.material = *m);
+    }
+    slicer::printing(&doc.printer, &settings)
+}
+
+/// Whether an agent asks, or someone at the command line: not the editor.
+fn from_tools(headers: &HeaderMap) -> bool {
+    headers.get(header::USER_AGENT).is_some_and(|name| name == crate::client::NAME)
+}
+
+/// Tells open editors what an agent is at while they wait for it as well.
+async fn doing(Shared(app): Ctx, req: Request, next: Next) -> Response {
+    let what = match req.uri().path() {
+        "/api/check" => "Checking that it prints",
+        "/api/simulate" => "Trying how it moves",
+        "/api/test/load" => "Testing what it carries",
+        "/api/test/tip" => "Testing whether it stands",
+        "/api/test/fall" => "Letting it fall",
+        "/api/render.png" => "Looking at it",
+        "/api/slice" => "Slicing it",
+        "/api/drawing.svg" => "Drawing it",
+        "/api/export" => "Exporting it",
+        _ => return next.run(req).await,
+    };
+    if !from_tools(req.headers()) {
+        return next.run(req).await;
+    }
+    /// Over also when whoever asked went away meanwhile.
+    struct Busy(Arc<App>);
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            self.0.live(Watch::Done);
+        }
+    }
+    app.live(Watch::Doing(what.into()));
+    let _busy = Busy(app);
+    next.run(req).await
+}
+
+/// Starts looking, instead of what was looked for before.
+async fn lighten(Shared(app): Ctx, headers: HeaderMap, Json(req): Json<LightenRequest>) -> Answer<Json<LightenState>> {
+    let (run, doc, mut pieces, assets) = {
+        let app = app.clone();
+        blocking(move || {
+            let p = &mut *app.project();
+            let pieces = p.kernel.pieces(&p.doc)?;
+            Ok((app.lightenings().start(p.dir.display().to_string(), p.rev()), p.doc.clone(), pieces, p.dir.join("assets")))
+        })
+        .await?
+    };
+    let state = run.state().clone();
+    if from_tools(&headers) {
+        app.live(Watch::Lightening(Box::new(req.clone()), state.id.clone()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let look = std::panic::AssertUnwindSafe(|| {
+            let printing = printed(&doc, &mut pieces, &req.load.print);
+            yard_physics::lighten(&mut Kernel::new(assets), &doc, &pieces, &req, &printing, &mut |tried| {
+                let shape = app.record(tried.field.encode());
+                let mut state = run.state();
+                (state.before, state.grams, state.shape) = (tried.before, tried.grams, Some(shape));
+                state.step += 1;
+                // Nobody waits for it any more: a closed editor, a command that was ended.
+                let left = run.asked.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > Duration::from_secs(30);
+                !left && !run.stop.load(Ordering::Relaxed)
+            })
+        });
+        let found = std::panic::catch_unwind(look).unwrap_or_else(|_| Err(yard_kernel::Error("Yard failed inside; the project is unchanged".into())));
+        let mut state = run.state();
+        state.running = false;
+        match found {
+            Ok(mut found) => {
+                (found.load.rev, found.load.id) = (state.rev, state.shape.clone().unwrap_or_default());
+                state.found = Some(found);
+            }
+            Err(e) => state.error = Some(e.0),
+        }
+    });
+    Ok(Json(state))
+}
+
+fn search(app: &App, id: &str) -> Answer<Arc<Lightening>> {
+    app.lightenings().find(id).ok_or_else(|| Fail(StatusCode::NOT_FOUND, "that search is gone; start it again".into()))
+}
+
+async fn lightening(Shared(app): Ctx, UrlPath(id): UrlPath<String>) -> Answer<Json<LightenState>> {
+    let run = search(&app, &id)?;
+    *run.asked.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    Ok(Json(run.state().clone()))
+}
+
+async fn stop_lightening(Shared(app): Ctx, UrlPath(id): UrlPath<String>) -> Answer<StatusCode> {
+    search(&app, &id)?.stop.store(true, Ordering::Relaxed);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn test_load(Shared(app): Ctx, headers: HeaderMap, Json(req): Json<LoadRequest>) -> Answer<Json<LoadResult>> {
+    let watched = from_tools(&headers);
     blocking(move || {
         let (rev, doc, mut pieces) = app.stage()?;
-        let settings = slicer::settle(&doc.printer, None, &req.print, &[]);
-        let printing = slicer::printing(&doc.printer, &settings);
-        // A filament chosen for the slice is what the parts will be of.
-        if let Some(m) = req.print.material.as_deref().and_then(Material::named) {
-            pieces.iter_mut().filter(|p| p.bed.is_some() && p.material.layers.is_some()).for_each(|p| p.material = *m);
-        }
+        let printing = printed(&doc, &mut pieces, &req.print);
         let (result, field) = yard_physics::load(&doc, &pieces, &req, &printing)?;
-        Ok(Json(LoadResult { rev, id: app.record(field.encode()), ..result }))
+        let result = LoadResult { rev, id: app.record(field.encode()), ..result };
+        if watched {
+            app.live(Watch::Tested(Box::new((req, result.clone()))));
+        }
+        Ok(Json(result))
     })
     .await
 }
@@ -780,6 +945,24 @@ mod tests {
         let many: Vec<String> = (0..40).map(|i| format!("shelf-{i:02}")).collect();
         let (all, fewer) = (export_name("My Box", &many), export_name("My Box", &many[..39]));
         assert!(all != fewer && all.len() < 80, "{all} {fewer}");
+    }
+
+    /// Two searches at the same revision: each answers and stops only for its own id, and the later one ends the earlier.
+    #[test]
+    fn searches_do_not_get_mixed_up() {
+        let mut l = Lightenings::default();
+        let (a, b) = (l.start("/p".into(), 7), l.start("/p".into(), 7));
+        let (ia, ib) = (a.id.clone(), b.id.clone());
+        assert_eq!(b.state().id, ib);
+        assert_ne!(ia, ib);
+        assert!(a.stop.load(Ordering::Relaxed) && !b.stop.load(Ordering::Relaxed));
+        a.state().error = Some("stopped".into());
+        b.state().grams = 5.0;
+        assert_eq!((l.find(&ia).unwrap().state().error.clone(), l.find(&ib).unwrap().state().error.clone()), (Some("stopped".into()), None));
+        l.find(&ia).unwrap().stop.store(true, Ordering::Relaxed);
+        assert!(!b.stop.load(Ordering::Relaxed) && l.find("9").is_none());
+        (0..4).for_each(|_| drop(l.start("/p".into(), 8)));
+        assert!(l.find(&ib).is_none());
     }
 
     #[tokio::test]

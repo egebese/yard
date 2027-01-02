@@ -173,6 +173,14 @@ pub struct Inside {
     base: f64,
     thick: f64,
     layers: Vec<Vec<Vec<[f64; 2]>>>,
+    /// mm³ of the part that is infill.
+    pub volume: f64,
+}
+
+/// Grams of plastic that a printed part takes, without supports.
+pub fn grams(solid: &Manifold, m: &Material, bed: DQuat, p: &Printing) -> f64 {
+    let empty = Inside::new(solid, bed, p).map_or(0.0, |inside| inside.volume * (1.0 - p.infill as f64 / 100.0));
+    (solid.volume() - empty) / 1000.0 * m.density
 }
 
 /// Slices looked at, at most: finer than the skin is thick for anything that fits a printer.
@@ -191,6 +199,7 @@ impl Inside {
         let cuts: Vec<CrossSection> = (0..count).map(|k| stood.slice_to_cross_section(lo.z + (k as f64 + 0.5) * thick)).collect();
         let steps = |deep: f64| (deep / thick).round().max(1.0) as i64;
         let (over, under) = (steps(p.top), steps(p.bottom));
+        let mut volume = 0.0;
         let layers: Vec<Vec<Vec<[f64; 2]>>> = (0..count)
             .map(|k| {
                 let mut core = cuts[k as usize].offset(-p.side, JoinType::Miter, 2.0, 0);
@@ -200,10 +209,11 @@ impl Inside {
                         _ => return Vec::new(),
                     }
                 }
+                volume += core.area() * thick;
                 core.to_polygons()
             })
             .collect();
-        layers.iter().any(|l| !l.is_empty()).then_some(Inside { turn, base: lo.z, thick, layers })
+        layers.iter().any(|l| !l.is_empty()).then_some(Inside { turn, base: lo.z, thick, layers, volume })
     }
 
     pub fn sparse(&self, p: DVec3) -> bool {

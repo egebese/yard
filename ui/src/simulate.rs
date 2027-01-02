@@ -35,6 +35,12 @@ pub fn Simulate() -> impl IntoView {
     let path = Memo::new(move |_| s.watch(|st| st.path.clone()));
     // Many motions make a long list: the tests get the panel to themselves, and both keep what they hold while the other shows.
     let testing = RwSignal::new(false);
+    // What the agent ran is shown among the tests.
+    Effect::new(move |_| {
+        if s.ran.with(Option::is_some) {
+            testing.set(true);
+        }
+    });
     view! {
         {move || match (path.get(), sketching.get()) {
             (None, _) => ().into_any(),

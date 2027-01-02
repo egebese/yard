@@ -1,18 +1,24 @@
 //! The tests of the Simulate tab: a load that bends things, how firmly they stand, and letting them fall.
 //! Each runs on the server and shows what it found in the 3D view; nothing changes in the document.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::json;
-use yard_model::{Break, Contact, Ended, FallRequest, FallResult, Frames, Lasts, LoadField, LoadRequest, LoadResult, MATERIALS, MotionKind, Num, Op, Pick, Purpose, Push, SliceChoices, Stakes, TipRequest, TipResult, Try, Verdict};
+use yard_model::{
+    Break, Contact, Ended, FallRequest, FallResult, Frames, Lasts, LightenRequest, LightenState, Lightened, LoadField, LoadRequest, LoadResult, MATERIALS, MotionKind, Num, OnlyAt, Op, Pick, Purpose, Push, SliceChoices, Stakes, TipRequest, TipResult, Try,
+    Verdict,
+};
 
 use crate::{
     engine, icons, net,
     slice::{PURPOSES, infill_words, listed, walls_words},
-    store::{Mode, Store, fmt, store},
-    widgets::{Choice, Key, NumField, Segmented, icon},
+    store::{Mode, Ran, Search, Store, ToastKind, fmt, store},
+    widgets::{Choice, Key, NumField, Segmented, Switch, icon},
 };
+
+// Lucide, as in `icons.rs`.
+const FEATHER: &str = r#"<path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/><path d="M16 8 2 22"/><path d="M17.5 15H9"/>"#;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Test {
@@ -35,6 +41,20 @@ enum Ask {
     Load(LoadRequest),
     Tip(TipRequest),
     Fall(FallRequest),
+}
+
+/// A lighter shape of a part that was found. Its load test is in the store, like any other.
+struct Lighter {
+    /// The kg it was made for.
+    kg: f64,
+    /// Grams of plastic before and after.
+    grams: [f64; 2],
+    /// What the part as it is carries at the worst place tried.
+    was_rated: f64,
+    /// The edits that make it, and the project as it was looked at: they fit no other.
+    fix: Vec<Op>,
+    at: OnlyAt,
+    notes: Vec<String>,
 }
 
 /// The server's answer, with what the 3D view needs of it.
@@ -108,6 +128,31 @@ fn about(v: f64) -> String {
 pub fn rating(v: f64, asked: f64) -> String {
     let near = figures(v, f64::round);
     fmt(if v < asked && near >= asked { figures(v, f64::floor) } else { near })
+}
+
+/// The plastic in a part: whole grams, and tenths of them under 10 g.
+pub fn grams(v: f64) -> String {
+    format!("{} g", if v < 10.0 { tenth(v) } else { fmt(v.round()) })
+}
+
+/// What the server says of a search, as a sentence of the panel's own.
+fn sentence(words: &str) -> String {
+    let mut out = words.trim().to_owned();
+    if let Some(first) = out.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+/// Lets `ms` milliseconds pass.
+async fn pause(ms: i32) {
+    let wait = js_sys::Promise::new(&mut |done, _| {
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(wait).await;
 }
 
 /// How far something bends, in mm.
@@ -235,7 +280,25 @@ pub fn Tests() -> impl IntoView {
     // The fall: how it starts, the shove it gets and how long it is watched.
     let (joined, lift, lean_x, lean_y) = (RwSignal::new(true), RwSignal::new(0.0), RwSignal::new(0.0), RwSignal::new(0.0));
     let (shove, shove_to, seconds) = (RwSignal::new(0.0), RwSignal::new("right".to_owned()), RwSignal::new(3.0));
+    // Making it lighter: whether its outline stays, the part that is meant where several were tested, the lighter shape once found, and why none was.
+    let (outline, part) = (RwSignal::new(false), RwSignal::new(None::<String>));
+    let (lighter, spared) = (RwSignal::new(None::<Arc<Lighter>>), RwSignal::new(None::<String>));
+    // The search under way: a number that tells it from the ones before, and the `State::rev` it looks at.
+    let (search, sought) = (RwSignal::new(0_u32), RwSignal::new(None::<u64>));
+    let searching = Memo::new(move |_| s.lighter.with(Option::is_some));
+    // The search is the agent's and only watched here; and a number that tells what the agent ran from what it ran before.
+    let (watched, shown_for) = (RwSignal::new(false), RwSignal::new(0_u32));
+    // What the agent found is the agent's to use first: "Use it" waits a moment for it.
+    let theirs_first = RwSignal::new(false);
+    // The agent's tests wait while one of the user's own runs.
+    Effect::new(move |_| s.test_busy.set(busy.get()));
+    on_cleanup(move || s.test_busy.set(false));
     let clear = move || {
+        s.stop_lighter();
+        watched.set(false);
+        lighter.set(None);
+        spared.set(None);
+        part.set(None);
         outcome.set(None);
         error.set(None);
         s.load.set(None);
@@ -262,6 +325,15 @@ pub fn Tests() -> impl IntoView {
         } else {
             (pointed.get() && test.get() != Test::Fall && s.placed.with(Option::is_none)).then_some("Say where the weight goes first.")
         }
+    };
+    // What a load test found goes to the 3D view and to the store, where the view's cards and this panel read it.
+    let show_load = move |result: LoadResult, field: LoadField, request: LoadRequest| {
+        auto.set(engine::with(|e| e.sim_load(field, &result, &request, s.load_map.get_untracked())).unwrap_or(1.0));
+        exaggerate.set(true);
+        // Other ways to make it are at hand where this one falls short.
+        ways.set(matches!(result.verdict(), Verdict::Short | Verdict::IfItStays));
+        s.load.set(Some(Arc::new(result)));
+        outcome.set(Some(Outcome::Load(Box::new(request))));
     };
     let run = move || {
         let Some(path) = s.peek(|st| st.path.clone()) else { return };
@@ -301,12 +373,7 @@ pub fn Tests() -> impl IntoView {
             match answer {
                 Ok(Found::Load(load)) => {
                     let (result, field, request) = *load;
-                    auto.set(engine::with(|e| e.sim_load(field, &result, &request, s.load_map.get_untracked())).unwrap_or(1.0));
-                    exaggerate.set(true);
-                    // Other ways to make it are at hand where this one falls short.
-                    ways.set(matches!(result.verdict(), Verdict::Short | Verdict::IfItStays));
-                    s.load.set(Some(Arc::new(result)));
-                    outcome.set(Some(Outcome::Load(Box::new(request))));
+                    show_load(result, field, request);
                 }
                 Ok(Found::Tip(result)) => {
                     engine::with(|e| e.sim_tip(result.clone()));
@@ -324,6 +391,248 @@ pub fn Tests() -> impl IntoView {
     };
     let aged = move |made_of: u64| (rev.get() != Some(made_of)).then(|| view! { <p class="aged" role="status">{icon(icons::TRIANGLE_ALERT)}<span>"The model changed since this test. Run it again to test what you see."</span></p> });
     let name = move |id: &String| s.names(std::slice::from_ref(id));
+    // Looks for a lighter shape of the one part `load` names, under its weight. The 3D view shows each shape tried in the part's place; what is found is shown as the load test it is.
+    // `theirs` is a search the agent began, which is only watched: the part its shapes stand for, and its `LightenState::id`.
+    let lighten = move |load: LoadRequest, theirs: Option<(String, String)>| {
+        let (id, begun) = match theirs {
+            Some((part, id)) => (part, Some(id)),
+            None => {
+                let [id] = &load.ids[..] else { return };
+                if busy.get_untracked() || applying.get_untracked() || searching.get_untracked() {
+                    return;
+                }
+                (id.clone(), None)
+            }
+        };
+        let request = LightenRequest { load: load.clone(), strut: None, outline: outline.get_untracked() };
+        let mine = search.get_untracked() + 1;
+        search.set(mine);
+        sought.set(None);
+        spared.set(None);
+        watched.set(begun.is_some());
+        s.lighter.set(Some(Search { id: begun.clone().unwrap_or_default(), grams: [0.0; 2] }));
+        spawn_local(async move {
+            // Stopped, the tab left or another search begun: nobody waits for this one any more.
+            let over = move || search.try_get_untracked() != Some(mine) || s.lighter.with_untracked(Option::is_none);
+            let mut state = match &begun {
+                Some(id) => net::get::<LightenState>(&format!("/api/lighten/{}", net::encode(id))).await,
+                None => net::post("/api/lighten", &request).await,
+            };
+            let url = match &state {
+                Ok(began) => {
+                    let url = format!("/api/lighten/{}", net::encode(&began.id));
+                    // It was stopped before the server said which search it is: it is told now.
+                    if over() {
+                        if begun.is_none() {
+                            let _ = net::delete(&url).await;
+                        }
+                        return;
+                    }
+                    s.lighter.update(|search| search.iter_mut().for_each(|search| search.id.clone_from(&began.id)));
+                    url
+                }
+                Err(_) => String::new(),
+            };
+            let mut shown = None::<String>;
+            let found = loop {
+                if over() {
+                    return;
+                }
+                let now = match state {
+                    Ok(now) => now,
+                    Err(e) => break Err(e),
+                };
+                if sought.get_untracked() != Some(now.rev) {
+                    sought.set(Some(now.rev));
+                }
+                if !now.running {
+                    let at = OnlyAt { path: now.path, rev: now.rev };
+                    break now.found.map(|found| (found, at)).ok_or_else(|| now.error.unwrap_or_else(|| "The search ended without an answer".to_owned()));
+                }
+                if let Some(shape) = now.shape.filter(|shape| shown.as_ref() != Some(shape)) {
+                    // Only the last few shapes are kept: one that is gone by now was only missed.
+                    if let Ok(bytes) = net::get_bytes(&format!("/api/test/load/{}", net::encode(&shape))).await
+                        && let Some(field) = LoadField::decode(&bytes)
+                    {
+                        if over() {
+                            return;
+                        }
+                        engine::with(|e| e.sim_shape(&id, field, load.kg));
+                        s.lighter.update(|search| search.iter_mut().for_each(|search| search.grams = [now.before, now.grams]));
+                    }
+                    shown = Some(shape);
+                }
+                pause(300).await;
+                state = net::get(&url).await;
+            };
+            let found = match found {
+                Ok((found, at)) => {
+                    let shape = net::get_bytes(&format!("/api/test/load/{}", net::encode(&found.load.id))).await;
+                    if over() {
+                        return;
+                    }
+                    shape.and_then(|bytes| LoadField::decode(&bytes).map(|field| (found, at, field)).ok_or_else(|| "The lighter shape could not be read".to_owned()))
+                }
+                Err(e) => Err(e),
+            };
+            match found {
+                Ok((found, at, field)) => {
+                    let Lightened { grams, was_rated, load: mut result, fix, notes } = found;
+                    // What makes it is not in the model yet: the shape stands where the part is that it would be made of.
+                    result.parts.iter_mut().for_each(|p| p.id.clone_from(&id));
+                    lighter.set(Some(Arc::new(Lighter { kg: load.kg, grams, was_rated, fix, at, notes })));
+                    if begun.is_some() {
+                        theirs_first.set(true);
+                        set_timeout(
+                            move || {
+                                theirs_first.try_set(false);
+                            },
+                            Duration::from_secs(3),
+                        );
+                    }
+                    show_load(result, field, load);
+                    s.lighter.set(None);
+                }
+                Err(e) => {
+                    s.stop_lighter();
+                    // Stopped by somebody else: that was asked for, like here.
+                    if e != "stopped" {
+                        spared.set(Some(sentence(&e)));
+                    }
+                }
+            }
+        });
+    };
+    // What the agent's search found is the agent's to use: once it has, the model it made is what is looked at.
+    Effect::new(move |_| {
+        if let Some(now) = rev.get()
+            && watched.get_untracked()
+            && lighter.with_untracked(|found| found.as_ref().is_some_and(|found| found.at.rev != now))
+        {
+            clear();
+        }
+    });
+    // What the agent ran is shown as if it had been run here: the form says what it asked, and its answer is the result.
+    Effect::new(move |_| {
+        let Some(ran) = s.ran.get() else { return };
+        s.ran.set(None);
+        if test.get_untracked() != Test::Load {
+            test.set(Test::Load);
+        }
+        clear();
+        let (load, id) = match ran {
+            Ran::Tested(tested) => (tested.0, Err(tested.1)),
+            Ran::Lightening(request, id) => {
+                outline.set(request.outline);
+                (request.load, Ok(id))
+            }
+        };
+        kg.set(load.kg);
+        on_point.set(load.at.is_some());
+        s.placed.set(load.at);
+        foot.set(load.foot);
+        // What the form has no word for stays as it was there; the result is told from the request itself.
+        if let Some(way) = WAYS.iter().find(|w| w.2 == load.toward) {
+            toward.set(way.0.to_owned());
+        }
+        if let Pick::Named(name) = &load.hold
+            && HOLDS.iter().any(|h| h.0 == name)
+        {
+            hold.set(name.clone());
+        }
+        lasts.set(load.lasts);
+        stakes.set(load.stakes);
+        purpose.set(load.print.purpose);
+        warmth.set(load.warmth);
+        typed.set(!PLACES.iter().any(|p| p.0 == load.warmth));
+        let ids: Vec<String> = s.peek(|st| load.ids.iter().filter(|id| st.doc.node(id).is_some()).cloned().collect()).unwrap_or_default();
+        match ids.first() {
+            Some(first) => {
+                s.select_in_tree(first, false);
+                s.select(ids.clone());
+            }
+            None => s.select(vec![]),
+        }
+        let mine = shown_for.get_untracked() + 1;
+        shown_for.set(mine);
+        match id {
+            Ok(id) => {
+                // Its shapes stand where the part is: the object at the top that it names, or the only one there is.
+                let part = s
+                    .peek(|st| match ids.first() {
+                        Some(id) => std::iter::successors(Some(id.clone()), |id| st.doc.node(id).and_then(|n| n.parent.clone())).last(),
+                        None => {
+                            let mut tops = st.doc.children(None).filter(|n| !n.hidden && !n.locked);
+                            tops.next().filter(|_| tops.next().is_none()).map(|n| n.id.clone())
+                        }
+                    })
+                    .flatten()
+                    .unwrap_or_default();
+                lighten(load, Some((part, id)));
+            }
+            Err(result) => {
+                busy.set(true);
+                spawn_local(async move {
+                    let field = net::get_bytes(&format!("/api/test/load/{}", net::encode(&result.id))).await.and_then(|bytes| LoadField::decode(&bytes).ok_or_else(|| "The loaded shape could not be read".to_owned()));
+                    // The tab was left meanwhile, or the agent ran another test, which counts.
+                    if busy.try_set(false).is_some() || shown_for.get_untracked() != mine {
+                        return;
+                    }
+                    match field {
+                        Ok(field) => show_load(result, field, load),
+                        Err(e) => error.set(Some(e)),
+                    }
+                });
+            }
+        }
+    });
+    // Makes the model the lighter shape, as one undo step, and goes back to it.
+    let use_it = move |found: Arc<Lighter>| {
+        if applying.get_untracked() {
+            return;
+        }
+        applying.set(true);
+        s.ops_at("Make it lighter", found.fix.clone(), Some(found.at.clone()), move |s, done| {
+            // The panel may be gone by now.
+            let here = applying.try_set(false).is_none();
+            if done.is_none() {
+                return;
+            }
+            if here {
+                clear();
+            }
+            // The part is the group of what it was and its openings now.
+            if let Some(id) = found.fix.iter().find_map(|op| if let Op::Group { id: Some(id), .. } = op { Some(id) } else { None }) {
+                s.select_in_tree(id, false);
+            }
+            let [was, now] = found.grams.map(grams);
+            s.toast(ToastKind::Done, format!("Now {now}, not {was}. Undo takes it back."), Some(("Undo".into(), Callback::new(move |_| s.undo(false)))));
+        });
+    };
+    // What the panel says while a lighter shape is looked for: the 3D view has the shapes.
+    let looking = move || {
+        view! {
+            <div class="sliced">
+                <p class="verdict">
+                    <span class="spin">{icon(icons::LOADER_CIRCLE)}</span>
+                    <span>
+                        "Looking for a lighter shape"
+                        <small>
+                            {move || match s.lighter.with(|search| search.as_ref().map(|search| search.grams)) {
+                                Some([was, now]) if was > 0.0 => format!("{} → {} so far", grams(was), grams(now)),
+                                _ => "Testing the part as it is".to_owned(),
+                            }}
+                        </small>
+                    </span>
+                </p>
+                {move || {
+                    sought.get().filter(|at| rev.get() != Some(*at)).map(|_| view! { <p class="aged" role="status">{icon(icons::TRIANGLE_ALERT)}<span>"The model changed since this search began. What it finds can't be used on what you see."</span></p> })
+                }}
+                <p class="pane-note">"The 3D view shows each shape it tries. Go on working if you like: leaving this tab or running another test stops it."</p>
+                <button type="button" class="btn small block" on:click=move |_| s.stop_lighter()>{icon(icons::SQUARE)}"Stop"</button>
+            </div>
+        }
+    };
     let pick = move |id: &String| {
         let id = id.clone();
         move |_: leptos::ev::MouseEvent| s.select_in_tree(&id, false)
@@ -490,6 +799,10 @@ pub fn Tests() -> impl IntoView {
         });
     };
     let found = move || {
+        // While a lighter shape is looked for, the 3D view shows the shapes and the panel only says so.
+        if searching.get() {
+            return Some(looking().into_any());
+        }
         outcome.get().map(|outcome| match outcome {
             Outcome::Load(asked) => {
                 // The result under the weight in the field: it follows the field without another test.
@@ -540,7 +853,9 @@ pub fn Tests() -> impl IntoView {
                     (_, Some(kg), _) => view! { <p class="verdict error">{icon(icons::TRIANGLE_ALERT)}<span>{format!("Rated for {} kg, not {} kg", rating(kg, weight), fmt(weight))}</span></p> }.into_any(),
                 };
                 let caution = |words: String| view! { <p class="caution" role="status">{icon(icons::TRIANGLE_ALERT)}<span>{words}</span></p> };
-                let notes = r.notes.iter().cloned().map(caution).collect_view();
+                // A lighter shape that was found comes with what was not looked at.
+                let found = lighter.get();
+                let notes = found.iter().flat_map(|found| &found.notes).chain(&r.notes).cloned().map(caution).collect_view();
                 // Under a rating that falls short, a slip is told apart only where it takes a good deal more off.
                 let slips_short = slip.clone().filter(|slip| held == Verdict::Short && r.rated.is_some_and(|kg| slip.0 < 0.9 * kg));
                 let slip_fact = slip.filter(|_| held != Verdict::IfItStays && slips_short.is_none());
@@ -552,6 +867,10 @@ pub fn Tests() -> impl IntoView {
                 });
                 // What it is, and what the rating was made of: a name, its value, and more of it for the tooltip.
                 let mut facts: Vec<(String, String, Option<String>)> = Vec::new();
+                if let Some(found) = &found {
+                    let [was, now] = found.grams.map(grams);
+                    facts.push(("Plastic".to_owned(), format!("{was} → {now}"), Some("As sliced, without supports: the part as it is, and the lighter shape.".to_owned())));
+                }
                 let breaks = r.breaks.map(about);
                 facts.push((
                     "Breaks at".to_owned(),
@@ -562,6 +881,7 @@ pub fn Tests() -> impl IntoView {
                     Break::Through => "The plastic itself",
                     Break::Layers => "The layers come apart",
                     Break::Infill => "The infill gives in",
+                    Break::Bows => "Slender parts bow out",
                 };
                 facts.push(("What gives first".to_owned(), gives.to_owned(), None));
                 let a = r.allowed;
@@ -670,6 +990,75 @@ pub fn Tests() -> impl IntoView {
                         }
                     }
                 });
+                let exaggerated = view! {
+                    <div class="row">
+                        <span class="row-l">"Exaggerate"</span>
+                        <Segmented label="Exaggerate" options=vec![(false, "Off"), (true, "Auto")] value=exaggerate on_change=bend />
+                        <Key icon=icons::PLAY label="Put the weight on again" on_click=move |_| bend(exaggerate.get_untracked()) />
+                    </div>
+                    <p class="pane-note">{move || if exaggerate.get() { format!("The bending is shown {} times larger than it is.", fmt(auto.get() as f64)) } else { "The bending is shown as large as it is.".to_owned() }}</p>
+                };
+                let facts = view! { <dl class="facts">{facts.into_iter().map(|(what, value, more)| view! { <dt>{what}</dt><dd data-tip=more>{value}</dd> }).collect_view()}</dl> };
+                // The lighter shape: what was won, what it carries now, and whether the model becomes it.
+                if let Some(found) = found {
+                    let [was, now] = found.grams;
+                    let won = format!("{} instead of {}. Rated for {} kg at the worst place tried, {} kg before: enough for the {} kg it was made for.", grams(now), grams(was), rating(r.least(), found.kg), about(found.was_rated), fmt(found.kg));
+                    return view! {
+                        <div class="sliced" class:stale=move || rev.get() != Some(made_of)>
+                            {move || (rev.get() != Some(made_of)).then(|| view! { <p class="aged" role="status">{icon(icons::TRIANGLE_ALERT)}<span>"The model changed since this shape was found. Run the test again to make lighter what you see."</span></p> })}
+                            <p class="verdict ok">{icon(FEATHER)}<span>{format!("{} % less plastic", fmt(((1.0 - now / was) * 100.0).round()))}<small>{won}</small></span></p>
+                            // Another weight than it was made for may be too much for it.
+                            {(held != Verdict::Enough).then_some(verdict)}
+                            <p class="pane-note">{format!("For {}.", in_use(asked.lasts, asked.warmth, asked.stakes))}</p>
+                            {notes}
+                            {slips_short}
+                            {proof}
+                            {facts}
+                            {to_print}
+                            {exaggerated}
+                            <div class="acts">
+                                <button type="button" class="btn small primary" data-tip="Makes the model this shape, as one step that undo takes back" disabled=move || applying.get() || theirs_first.get() || rev.get() != Some(made_of) on:click=move |_| use_it(found.clone())>{icon(icons::CHECK)}"Use it"</button>
+                                <button type="button" class="btn small" data-tip="Back to the model as it is" on:click=move |_| clear()>"Keep the old one"</button>
+                            </div>
+                            <p class="pane-note">"An estimate by Yard's standard: the trial on the real part decides."</p>
+                        </div>
+                    }
+                    .into_any();
+                }
+                // What carries its weight with room to spare can give plastic away: one printed part at a time.
+                let lighten_it = (held == Verdict::Enough && r.printing.is_some()).then(|| {
+                    let ids: Vec<String> = r.parts.iter().map(|p| p.id.clone()).collect();
+                    let several = ids.len() > 1;
+                    let options: Vec<(String, String)> = [(String::new(), "Choose one".to_owned())].into_iter().chain(ids.iter().map(|id| (id.clone(), name(id)))).collect();
+                    let load = LoadRequest { ids: Vec::new(), kg: weight, ..(*asked).clone() };
+                    // The one part there is, or the one that was chosen.
+                    let meant = move || if several { part.get().filter(|id| ids.contains(id)) } else { ids.first().cloned() };
+                    let go = {
+                        let meant = meant.clone();
+                        move |_| {
+                            if let Some(id) = meant() {
+                                lighten(LoadRequest { ids: vec![id], ..load.clone() }, None);
+                            }
+                        }
+                    };
+                    view! {
+                        {several.then(|| {
+                            view! {
+                                <div class="row">
+                                    <span class="row-l">"Part"</span>
+                                    <Choice title="The part to make lighter" options value=Signal::derive(move || part.get().unwrap_or_default()) on_change=move |id: String| part.set(Some(id).filter(|id| !id.is_empty())) />
+                                </div>
+                            }
+                        })}
+                        <button type="button" class="btn small block" disabled=move || busy.get() || applying.get() || rev.get() != Some(made_of) || meant().is_none() on:click=go>{icon(FEATHER)}"Make it lighter"</button>
+                        {move || spared.get().map(caution)}
+                        <p class="pane-note">
+                            {format!("Takes away the plastic that {} kg does not need. The openings go straight through, so it prints without supports. About a minute.", fmt(weight))}
+                            {several.then_some(" One part at a time: choose it first.")}
+                        </p>
+                        <Switch label="Keep its outline" tip="For a part that others touch: openings only inside it" on=outline on_change=move |on: bool| outline.set(on) />
+                    }
+                });
                 view! {
                     <div class="sliced" class:stale=move || rev.get() != Some(made_of)>
                         {move || aged(made_of)}
@@ -678,16 +1067,12 @@ pub fn Tests() -> impl IntoView {
                         {notes}
                         {slips_short}
                         {proof}
+                        {lighten_it}
                         {other_ways}
-                        <dl class="facts">{facts.into_iter().map(|(what, value, more)| view! { <dt>{what}</dt><dd data-tip=more>{value}</dd> }).collect_view()}</dl>
+                        {facts}
                         {made}
                         {to_print}
-                        <div class="row">
-                            <span class="row-l">"Exaggerate"</span>
-                            <Segmented label="Exaggerate" options=vec![(false, "Off"), (true, "Auto")] value=exaggerate on_change=bend />
-                            <Key icon=icons::PLAY label="Put the weight on again" on_click=move |_| bend(exaggerate.get_untracked()) />
-                        </div>
-                        <p class="pane-note">{move || if exaggerate.get() { format!("The bending is shown {} times larger than it is.", fmt(auto.get() as f64)) } else { "The bending is shown as large as it is.".to_owned() }}</p>
+                        {exaggerated}
                         <button type="button" class="btn small block" on:click=move |_| clear()>{icon(icons::SHAPE_BOX)}"Back to the model"</button>
                         <p class="pane-note">"An estimate by Yard's standard: the trial on the real part decides."</p>
                     </div>
@@ -824,6 +1209,8 @@ pub fn Tests() -> impl IntoView {
             </button>
             {move || error.get().map(|e| view! { <p class="problem" role="alert">{icon(icons::TRIANGLE_ALERT)}<span>{e}</span></p> })}
             {found}
+            // Why a search of the agent's found nothing, where no test of the user's stands to say it under.
+            {move || (outcome.with(Option::is_none) && !searching.get()).then(|| spared.get().map(|why| view! { <p class="caution" role="status">{icon(icons::TRIANGLE_ALERT)}<span>{why}</span></p> })).flatten()}
         </section>
     }
 }

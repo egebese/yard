@@ -211,6 +211,17 @@ code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(-
 .note.agent { color: #cfe0ff; }
 .note.agent .ic { color: var(--agent); }
 .note.lost { color: var(--warn); }
+/* What the agent is at, where its note is: the words change from step to step, the pill stays. */
+.note.live { gap: 8px; padding-right: 5px; pointer-events: auto; }
+.note.live:not(:has(.link)) { padding-right: 11px; }
+.live-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.live-count { flex: none; color: var(--t3); font-variant-numeric: tabular-nums; }
+.live-count::before { content: "·"; margin-right: 8px; }
+.note.live .link { flex: none; height: 20px; padding: 0 8px; border-radius: 10px; background: rgb(255 255 255 / 0.07); color: var(--t1); font-size: 11.5px; }
+.note.live .link:hover { background: rgb(255 255 255 / 0.13); text-decoration: none; }
+.note.live .spin { color: var(--agent); }
+/* Said to a screen reader only. */
+.hush { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ---------- the 3D view */
 
@@ -772,6 +783,14 @@ form.machine .acts .btn { flex: 0 1 auto; }
 .loaded .slider { gap: 8px; color: var(--t2); }
 .loaded .slider output { flex-basis: 50px; color: var(--t1); font-weight: 500; font-variant-numeric: tabular-nums; }
 .loaded .card-note { color: var(--t3); font-size: 11px; }
+/* The search for a lighter shape, where the scale is: its figures keep their place from shape to shape. */
+.lighter .scale-head { align-items: center; }
+.lighter .spin, .verdict .spin { color: var(--t3); }
+.lighter .spin .ic { width: 13px; height: 13px; }
+.lighter-now { display: flex; align-items: baseline; gap: 7px; height: 26px; padding: 0 3px; font-size: 19px; font-weight: 600; line-height: 26px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lighter-now span, .lighter-now i { color: var(--t3); font-style: normal; font-weight: 500; }
+.lighter-now small { color: var(--t2); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.lighter .scale-bar { margin: 0; }
 .legend.marks { justify-content: flex-start; padding: 0; }
 .legend.marks i { border-radius: 50%; }
 .mark-load { background: var(--accent); }

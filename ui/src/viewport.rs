@@ -13,7 +13,7 @@ use crate::{
     fields::{Fields, loop_fields},
     icons, in_app, net,
     store::{Measured, Mode, Shade, SketchTool, ToastKind, Tool, fmt, store, three},
-    testing::rating,
+    testing::{grams, rating},
     widgets::{Choice, Item, Key, Menu, NumField, Popover, Segmented, icon},
 };
 
@@ -119,6 +119,10 @@ pub fn Viewport() -> impl IntoView {
                     if let Some(el) = canvas.get_untracked() {
                         let _ = el.focus();
                     }
+                    // A press that takes hold of something is the user's edit beginning: it is made of what the server has, not of a step of the agent's.
+                    if crate::live::playing() && engine::with(|e| e.grabs(&ev)).unwrap_or(false) {
+                        crate::live::skip();
+                    }
                     engine::with(|e| if staged() { e.place_down(&ev) } else { e.pointer_down(&ev) });
                 }
                 on:pointermove=move |ev| {
@@ -149,6 +153,7 @@ pub fn Viewport() -> impl IntoView {
             {move || s.gpu_error.get().map(|e| view! { <div class="stage-msg" role="alert"><strong>"The 3D view could not start"</strong><span>{e}</span></div> })}
             {move || s.placing.get().then(|| view! { <div class="status low" role="status"><span class="note">{icon(icons::CROSSHAIR)}"Click the point on the model"<kbd>"Esc"</kbd></span></div> })}
             <LoadScale />
+            <Lighter />
             // A place has the view to itself as well: nothing is edited there.
             <Show when=move || s.mode.get() == Mode::Scene>
                 <SceneBar />
@@ -230,7 +235,8 @@ fn LoadScale() -> impl IntoView {
     let most = Memo::new(move |_| s.load.with(|tested| tested.as_ref().map_or(1.0, |tested| round_up(2.0 * tested.rated.unwrap_or(0.0).max(tested.kg)))));
     let step = move || round_up(most.get() / 200.0);
     view! {
-        <Show when=move || s.load_now.with(Option::is_some)>
+        // They speak of a finished test: while a lighter shape is looked for, the view shows shapes that are not one yet.
+        <Show when=move || s.load_now.with(Option::is_some) && s.lighter.with(Option::is_none)>
             <div class="card glass scale" role="group" aria-label="What the colours show">
                 <Segmented label="What the colours show" options=vec![(Map::Stress, "Stress"), (Map::Strength, "Strength"), (Map::Bending, "Bending"), (Map::Plain, "Plain")] value=map on_change=colour />
                 {
@@ -298,6 +304,30 @@ fn LoadScale() -> impl IntoView {
                     <output>{move || format!("{} kg", fmt(s.load_kg.get()))}</output>
                 </label>
                 <p class="card-note">"Estimates, for the places tried only."</p>
+            </div>
+        </Show>
+    }
+}
+
+/// The search for a lighter shape, where a load test has its scale: the plastic it has got to, what the colours of the shapes tried are, and the way to stop it.
+#[component]
+fn Lighter() -> impl IntoView {
+    let s = store();
+    let ramp = format!("background:linear-gradient(to right,{})", RAMP.map(|[r, g, b]| format!("rgb({r} {g} {b})")).join(","));
+    view! {
+        <Show when=move || s.lighter.with(Option::is_some)>
+            <div class="card glass scale lighter" role="group" aria-label="Looking for a lighter shape">
+                <div class="scale-head"><strong>"Looking for a lighter shape"</strong><span class="spin">{icon(icons::LOADER_CIRCLE)}</span></div>
+                // Each line keeps its place and its width from shape to shape.
+                <p class="lighter-now">
+                    {move || match s.lighter.with(|search| search.as_ref().map(|search| search.grams)) {
+                        Some([was, now]) if was > 0.0 => view! { <span>{grams(was)}</span><i>"→"</i><b>{grams(now)}</b> }.into_any(),
+                        _ => view! { <small>"Testing the part as it is"</small> }.into_any(),
+                    }}
+                </p>
+                <div class="scale-bar" style=ramp.clone()></div>
+                <p class="card-note">"The colours are the stress in the plastic: blue is little, red is much."</p>
+                <button type="button" class="btn small" on:click=move |_| s.stop_lighter()>{icon(icons::SQUARE)}"Stop"</button>
             </div>
         </Show>
     }

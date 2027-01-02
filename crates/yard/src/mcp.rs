@@ -19,7 +19,7 @@ use serde_json::Value;
 use yard_model::{Lasts, Outcome, PanelName, PrintRecord, PrintUpdate, Purpose, SendPrint, Sender, Show, Stakes, Values, View};
 
 use crate::render::RenderOptions;
-use crate::{Client, Cmd, EngineArg, OPS, Service, Test, Wait, command, edit, open_project, picture, run_test, segment, server::App, show_editors, summary};
+use crate::{Client, Cmd, EngineArg, OPS, Service, Test, Wait, Weight, command, edit, open_project, picture, run_test, segment, server::App, show_editors, summary};
 
 pub fn routes(port: u16) -> Router<Arc<App>> {
     let yard = Yard::new(Client::local(port));
@@ -109,8 +109,10 @@ impl Yard {
         tools.add_route(tool("check", "Check printability: walls, overhangs, contact, overlaps, bed and weight. Only changes the scene if fix is true.", write.clone(), |c, a: Check| command(c, Cmd::Check { json: a.json, fix: a.fix })));
         tools.add_route(tool("simulate", "Sweep each motion through its range and report where it stops, collides or just clears another part.", read.clone(), |c, a: Simulate| command(c, Cmd::Simulate { pose: a.pose, json: a.json })));
         tools.add_route(tool("load", "Rate what a part may carry in use, by Yard's standard: bends it as it is printed (layer direction, walls, infill, filament) and held, and allows for how long, how warm and what is at stake. Also returns where it gives way first, screw forces, other ways to make it, and the trial that proves it.", read.clone(), |c, a: Load| {
-            let service = Service { lasts: a.lasts, warmth: a.warmth.unwrap_or(25.0), stakes: a.stakes, purpose: a.purpose.unwrap_or(Purpose::Strong), infill: a.infill, walls: a.walls, compare: a.compare };
-            run_test(c, Test::Load { ids: a.ids.join(","), kg: a.kg, at: a.at, foot: a.foot.unwrap_or(60.0), toward: a.toward.unwrap_or_else(|| "0,0,-1".into()), hold: a.hold.unwrap_or_else(|| "bottom".into()), service, json: false })
+            run_test(c, Test::Load { weight: a.into(), json: false })
+        }));
+        tools.add_route(tool("lighten", "Take away what a flat printed part (hook, bracket, arm) does not need to carry its weight: openings straight through its layers, no supports, rated by Yard's standard on the finished shape. Takes about a minute. Only changes the scene if apply is true; one undo takes it back.", write.clone(), |c, a: Lighten| {
+            command(c, Cmd::Lighten { weight: a.load.into(), strut: a.strut, outline: a.outline, apply: a.apply })
         }));
         tools.add_route(tool("tip", "Estimate stability, centre of gravity, tilt angle and push needed to tip the assembly.", read.clone(), |c, a: Tip| {
             run_test(c, Test::Tip { ids: a.ids.join(","), pose: a.pose, kg: a.kg, at: a.at })
@@ -267,6 +269,28 @@ struct Load {
     /// Also rate other settings, layer directions and plastics. Done anyway when it does not hold.
     #[serde(default)]
     compare: bool,
+}
+
+impl From<Load> for Weight {
+    fn from(a: Load) -> Weight {
+        let service = Service { lasts: a.lasts, warmth: a.warmth.unwrap_or(25.0), stakes: a.stakes, purpose: a.purpose.unwrap_or(Purpose::Strong), infill: a.infill, walls: a.walls, compare: a.compare };
+        Weight { ids: a.ids.join(","), kg: a.kg, at: a.at, foot: a.foot.unwrap_or(60.0), toward: a.toward.unwrap_or_else(|| "0,0,-1".into()), hold: a.hold.unwrap_or_else(|| "bottom".into()), service }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Lighten {
+    /// The weight and the use, as for `load`. `ids` names the one part.
+    load: Load,
+    /// Least thickness in mm of everything left; else as thick as its walls fill.
+    strut: Option<f64>,
+    /// Keep the outline, for a part that others touch: openings only inside it.
+    #[serde(default)]
+    outline: bool,
+    /// Make the change. Else only tell what it would save.
+    #[serde(default)]
+    apply: bool,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]

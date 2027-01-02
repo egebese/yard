@@ -10,8 +10,8 @@ use std::{
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use yard_model::{
-    Doc, DrawingOptions, Env, Exported, Feature, Layer, LoadResult, Node, NodeEval, Num, Op, OpResult, OpsRequest, PanelName, Preflight, Print, PrintRecord, Printers, Selection, Sender, Show, SliceChoices, SlicePlan, SliceRequest, Sliced, Slicer, State,
-    Values,
+    Doc, DrawingOptions, Env, Exported, Feature, Layer, LightenRequest, LoadRequest, LoadResult, Node, NodeEval, Num, OnlyAt, Op, OpResult, OpsRequest, PanelName, Preflight, Print, PrintRecord, Printers, Selection, Sender, Show, SliceChoices,
+    SlicePlan, SliceRequest, Sliced, Slicer, State, Values,
 };
 
 use crate::{engine, net};
@@ -148,6 +148,46 @@ pub struct Planned {
     pub answer: Result<SlicePlan, String>,
 }
 
+/// A lighter shape of a part being looked for. The 3D view shows the shape tried now in the part's place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Search {
+    /// `LightenState::id`; empty until the server has answered.
+    pub id: String,
+    /// Grams of plastic in the part as it is, and in the shape tried now; 0 until it is weighed.
+    pub grams: [f64; 2],
+}
+
+/// How a state comes to be the one that is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// As the server sent it: what the agent changed in it is flashed and named.
+    Fresh,
+    /// One step of how the agent built something: the 3D view shows what it brings, the pill names it.
+    Step,
+    /// What the steps came to, after they were shown: only named.
+    Played,
+}
+
+/// The step of the agent's edits that is shown now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
+    /// "Adding Upper screw"
+    pub label: String,
+    /// Its place among the steps of its batch, from 0, and how many there are.
+    pub at: usize,
+    pub of: usize,
+    /// Counts the batches.
+    pub batch: u32,
+}
+
+/// What the agent ran that the Simulate tab shows as if the user had.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ran {
+    Tested(Box<(LoadRequest, LoadResult)>),
+    /// A search for a lighter part, and its `LightenState::id`.
+    Lightening(Box<LightenRequest>, String),
+}
+
 #[derive(Clone, Copy)]
 pub struct Store {
     pub state: RwSignal<Option<State>>,
@@ -245,6 +285,18 @@ pub struct Store {
     pub load_now: Memo<Option<Arc<LoadResult>>>,
     /// What the colours of a loaded shape stand for; stays from test to test.
     pub load_map: RwSignal<engine::Map>,
+    /// The search for a lighter shape that is under way.
+    pub lighter: RwSignal<Option<Search>>,
+    /// A test of the user's own is running.
+    pub test_busy: RwSignal<bool>,
+    /// The step of the agent's edits that is being played; `None` when the state shown is the server's.
+    pub building: RwSignal<Option<Playing>>,
+    /// What the agent is at that takes a moment: "Testing what it carries".
+    pub doing: RwSignal<Option<String>>,
+    /// What the agent ran while the user was in the middle of something, in a few words: shown when he asks for it.
+    pub offer: RwSignal<Option<(String, Ran)>>,
+    /// What the agent ran, for the Simulate tab to take and show.
+    pub ran: RwSignal<Option<Ran>>,
 }
 
 thread_local! {
@@ -291,6 +343,11 @@ pub fn three(v: f64) -> String {
     let figure = 10_f64.powi(place);
     let text = format!("{:.*}", (-place).clamp(0, 9) as usize, (v / figure).round() * figure);
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
+}
+
+/// Whether edits of a gesture are still on their way to the server.
+pub fn sending() -> bool {
+    LIVE.with_borrow(|live| !live.is_empty())
 }
 
 /// A number as the editor shows it: at most three decimals, none when whole.
@@ -383,6 +440,12 @@ impl Store {
             load_kg,
             load_now,
             load_map: RwSignal::new(engine::Map::default()),
+            lighter: RwSignal::new(None),
+            test_busy: RwSignal::new(false),
+            building: RwSignal::new(None),
+            doing: RwSignal::new(None),
+            offer: RwSignal::new(None),
+            ran: RwSignal::new(None),
         };
         STORE.set(Some(s));
         s
@@ -390,6 +453,25 @@ impl Store {
 
     /// Takes a state from the server. What the agent changed is flashed and named; the user's selection and camera stay.
     pub fn receive(self, state: State) {
+        self.take(state, Taken::Fresh);
+    }
+
+    /// Says something in the note at the top of the view, for a few seconds.
+    pub fn tell(self, text: String) {
+        let n = serial();
+        self.note.set(Some((text, n)));
+        set_timeout(
+            move || {
+                if self.note.with_untracked(|note| note.as_ref().is_some_and(|(_, i)| *i == n)) {
+                    self.note.set(None);
+                }
+            },
+            Duration::from_secs(5),
+        );
+    }
+
+    /// Makes a state the one that is shown.
+    pub fn take(self, state: State, how: Taken) {
         let before = self.state.with_untracked(|s| s.as_ref().map(|s| (s.rev, s.path.clone())));
         let same_project = before.as_ref().is_some_and(|(_, path)| *path == state.path);
         if !same_project {
@@ -412,30 +494,26 @@ impl Store {
             self.prints.set(None);
             // What the next print is for is decided for each project anew.
             self.slice_choices.set(SliceChoices::default());
+            self.offer.set(None);
+            self.ran.set(None);
             self.unpose();
             engine::with(|e| {
                 e.set_plate(None);
                 e.reset();
             });
         } else if let (Some((rev, _)), Some(last)) = (&before, &state.last)
-            && state.rev > *rev
+            // After its steps were played, the state they came to has their revision: it is new all the same.
+            && (how == Taken::Played || (how == Taken::Fresh && state.rev > *rev))
             && last.author != "you"
         {
-            engine::with(|e| e.flash(&last.ids));
+            if how == Taken::Fresh {
+                engine::with(|e| e.flash(&last.ids));
+            }
             let mut who = last.author.clone();
             if let Some(c) = who.get_mut(..1) {
                 c.make_ascii_uppercase();
             }
-            let n = serial();
-            self.note.set(Some((format!("{who} · {}", last.label), n)));
-            set_timeout(
-                move || {
-                    if self.note.with_untracked(|note| note.as_ref().is_some_and(|(_, i)| *i == n)) {
-                        self.note.set(None);
-                    }
-                },
-                Duration::from_secs(5),
-            );
+            self.tell(format!("{who} · {}", last.label));
         }
         let gone = |ids: &[String]| ids.iter().any(|id| state.doc.node(id).is_none());
         if self.sel.with_untracked(|ids| gone(ids)) {
@@ -471,7 +549,21 @@ impl Store {
         self.placing.set(false);
         self.placed.set(None);
         self.playing.set(false);
+        self.stop_lighter();
         self.load.set(None);
+    }
+
+    /// Stops looking for a lighter shape, if one is looked for: the server is told, and the 3D view shows the load test it began from again.
+    pub fn stop_lighter(self) {
+        let Some(search) = self.lighter.get_untracked() else { return };
+        self.lighter.set(None);
+        engine::with(|e| e.sim_unshape());
+        // One the server has not answered yet is stopped by whoever asked for it, once it has.
+        if !search.id.is_empty() {
+            spawn_local(async move {
+                let _ = net::delete(&format!("/api/lighten/{}", net::encode(&search.id))).await;
+            });
+        }
     }
 
     /// Shows only what gets printed, or everything again, and frames what is there then: the printed parts are small against what stands around them.
@@ -616,10 +708,18 @@ impl Store {
 
     /// Sends one undo step and tells what came of it: `None` when it failed, after the error is shown.
     pub fn ops_told(self, label: impl Into<String>, ops: Vec<Op>, told: impl FnOnce(Store, Option<OpResult>) + 'static) {
+        self.ops_at(label, ops, None, told);
+    }
+
+    /// The same, for edits that were worked out for the project as it was at `only_at`: the server refuses them, with a sentence that is shown, when it is another one or has changed since.
+    pub fn ops_at(self, label: impl Into<String>, ops: Vec<Op>, only_at: Option<OnlyAt>, told: impl FnOnce(Store, Option<OpResult>) + 'static) {
         if ops.is_empty() {
             return;
         }
-        let request = OpsRequest { ops, author: "you".into(), label: label.into(), coalesce: None };
+        if self.half_built() {
+            return told(self, None);
+        }
+        let request = OpsRequest { ops, author: "you".into(), label: label.into(), coalesce: None, only_at };
         spawn_local(async move {
             match net::post::<OpResult>("/api/ops", &request).await {
                 Ok(result) => told(self, Some(result)),
@@ -632,9 +732,23 @@ impl Store {
         });
     }
 
+    /// Whether an edit was made from a step of the agent's that is still being played: half of what the server has. Such an edit is never sent.
+    /// A press or a key ends a playing before anything is made of it, so this is only met by what acts without either; the playing ends here as well.
+    fn half_built(self) -> bool {
+        let half = crate::live::playing();
+        if half {
+            crate::live::skip();
+            self.info("The agent was still building. Do that again now.");
+        }
+        half
+    }
+
     /// Sends edits that belong to one gesture (a scrub, a slider): they merge into one undo step, and while a request is on its way only the newest waits.
     pub fn live(self, key: &str, label: impl Into<String>, ops: Vec<Op>) {
-        let request = OpsRequest { ops, author: "you".into(), label: label.into(), coalesce: Some(key.to_owned()) };
+        if self.half_built() {
+            return;
+        }
+        let request = OpsRequest { ops, author: "you".into(), label: label.into(), coalesce: Some(key.to_owned()), only_at: None };
         let waits = LIVE.with_borrow_mut(|live| match live.get_mut(key) {
             Some(slot) => {
                 *slot = Some(request.clone());
@@ -668,6 +782,8 @@ impl Store {
     }
 
     pub fn undo(self, redo: bool) {
+        // It takes back what the server has, which is then what is shown.
+        crate::live::skip();
         let url = if redo { "/api/redo" } else { "/api/undo" };
         spawn_local(async move {
             if let Err(e) = net::post_only(url, &json!({})).await {

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use yard_kernel::Kernel;
@@ -150,6 +150,11 @@ impl Project {
     }
 
     pub fn apply(&mut self, req: OpsRequest) -> Result<OpResult> {
+        if let Some(at) = &req.only_at
+            && (at.rev != self.rev() || Path::new(&at.path) != self.dir)
+        {
+            bail!("the project changed since these edits were worked out for it: work them out again");
+        }
         let mut doc = self.doc.clone();
         let kernel = &mut self.kernel;
         let result = apply(&mut doc, &req.ops, &mut |d, id| kernel.bounds(d, id).map_err(|e| Error::Invalid(e.0)))?;
@@ -160,6 +165,47 @@ impl Project {
         self.step(doc, Change { author: req.author, label: req.label, ids: result.ids.clone() }, continues)?;
         self.open_step = req.coalesce;
         Ok(result)
+    }
+
+    /// How `ops` led from `before` to the present scene, for an editor to show one after the other; empty when there is only one thing to see. The last step has the present state.
+    pub fn story(&mut self, before: &Doc, ops: &[Op], agent: bool) -> Vec<BuildStep> {
+        /// More steps than this are shown several at a time.
+        const MOST: usize = 16;
+        /// Working out how it looked in between must not keep the agent waiting.
+        const PATIENCE: Duration = Duration::from_millis(1500);
+        let kernel = &mut self.kernel;
+        let mut doc = before.clone();
+        let mut seen: Vec<(String, Vec<String>, Doc)> = Vec::new();
+        for op in ops {
+            let was = doc.clone();
+            let Ok(done) = apply(&mut doc, std::slice::from_ref(op), &mut |d, id| kernel.bounds(d, id).map_err(|e| Error::Invalid(e.0))) else { return Vec::new() };
+            if let Some(label) = told(op, &done.ids, &was, &doc) {
+                seen.push((label, done.ids, doc.clone()));
+            }
+        }
+        if seen.len() < 2 {
+            return Vec::new();
+        }
+        let present = self.state(agent);
+        let start = Instant::now();
+        let mut steps: Vec<BuildStep> = Vec::new();
+        let many = seen.len().div_ceil(MOST);
+        let last = (seen.len() - 1) / many;
+        for (i, of) in seen.chunks(many).enumerate() {
+            let label = if let [(one, ..)] = of { one.clone() } else { format!("{} and {} more", of[0].0, of.len() - 1) };
+            let ids = of.iter().flat_map(|(_, ids, _)| ids.iter().cloned()).collect();
+            let state = if i == last {
+                present.clone()
+            } else if start.elapsed() > PATIENCE {
+                continue;
+            } else {
+                let doc = &of[of.len() - 1].2;
+                let Ok(eval) = self.kernel.preview(doc) else { continue };
+                State { doc: doc.clone(), eval, params: Env::new(&doc.params).map(|e| e.values().clone()).unwrap_or_default(), ..present.clone() }
+            };
+            steps.push(BuildStep { label, ids, state });
+        }
+        steps
     }
 
     /// Makes `doc` current as a new step, or as more of the last one.
@@ -302,7 +348,7 @@ impl Project {
         init.id = None;
         init.name = Some(title.clone());
         init.pos = Some(pos.map(|v| tidy(v).into()));
-        self.apply(OpsRequest { ops: vec![Op::Add { node: init }], author: author.into(), label: format!("Add {title}"), coalesce: None })
+        self.apply(OpsRequest { ops: vec![Op::Add { node: init }], author: author.into(), label: format!("Add {title}"), coalesce: None, only_at: None })
     }
 
     /// A free place on the bed for something new, right of everything else.
@@ -341,7 +387,49 @@ mod tests {
 
     fn add(p: &mut Project, id: &str) -> Result<OpResult> {
         let ops = serde_json::from_value(serde_json::json!([{"op": "add", "node": {"id": id, "shape": {"kind": "box", "size": [10, 10, 10]}}}])).unwrap();
-        p.apply(OpsRequest { ops, author: "you".into(), label: format!("Add {id}"), coalesce: None })
+        p.apply(OpsRequest { ops, author: "you".into(), label: format!("Add {id}"), coalesce: None, only_at: None })
+    }
+
+    #[test]
+    fn an_agents_edits_are_told_step_by_step() {
+        let (_temp, mut p) = Temp::new("story");
+        let ops: Vec<Op> = serde_json::from_value(serde_json::json!([
+            {"op": "param", "name": "w", "value": 20},
+            {"op": "add", "node": {"id": "plate", "name": "Plate", "shape": {"kind": "box", "size": ["w", 20, 5]}}},
+            {"op": "add", "node": {"id": "bore", "name": "Bore", "hole": true, "pos": [0, 0, -1], "shape": {"kind": "cylinder", "d": 5, "h": 9}}},
+            {"op": "group", "ids": ["plate", "bore"], "id": "lid", "name": "Lid"},
+            {"op": "set", "id": "lid", "patch": {"name": "Lid", "locked": false}},
+        ]))
+        .unwrap();
+        let before = p.doc.clone();
+        p.apply(OpsRequest { ops: ops.clone(), author: "agent".into(), label: "Lid".into(), coalesce: None, only_at: None }).unwrap();
+        let steps = p.story(&before, &ops, false);
+        assert_eq!(steps.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Adding Plate", "Marking the hole Bore", "Cutting the holes into Lid"]);
+        // Each shows what there was by then, and its meshes can be had.
+        assert_eq!(steps.iter().map(|s| s.state.eval.len()).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(steps.iter().flat_map(|s| s.state.eval.values()).filter_map(|e| e.mesh.as_deref()).all(|hash| p.mesh(hash).is_some()));
+        assert_eq!(steps[2].state, p.state(false));
+        // One thing alone needs no telling, and many come several at a time.
+        assert!(p.story(&before, &ops[..2], false).is_empty());
+        let many: Vec<Op> = (0..40).map(|i| serde_json::from_value(serde_json::json!({"op": "add", "node": {"id": format!("b{i}"), "shape": {"kind": "box", "size": [1, 1, 1]}}})).unwrap()).collect();
+        let before = p.doc.clone();
+        p.apply(OpsRequest { ops: many.clone(), author: "agent".into(), label: "Many".into(), coalesce: None, only_at: None }).unwrap();
+        let steps = p.story(&before, &many, false);
+        assert!((10..=16).contains(&steps.len()) && steps.iter().map(|s| s.ids.len()).sum::<usize>() == 40);
+        assert_eq!(steps.last().unwrap().state, p.state(false));
+    }
+
+    #[test]
+    fn edits_for_another_scene_are_not_made() {
+        let ((_one, mut p), (_two, mut other)) = (Temp::new("only-one"), Temp::new("only-two"));
+        let at = OnlyAt { path: p.dir.display().to_string(), rev: p.rev() };
+        let ask = |id: &str| OpsRequest { ops: serde_json::from_value(serde_json::json!([{"op": "add", "node": {"id": id, "shape": {"kind": "box", "size": [10, 10, 10]}}}])).unwrap(), author: "you".into(), label: id.into(), coalesce: None, only_at: Some(at.clone()) };
+        assert_eq!(other.rev(), at.rev);
+        assert!(other.apply(ask("a")).is_err() && has(&other).is_empty());
+        p.apply(ask("a")).unwrap();
+        // It is another scene now.
+        assert!(p.apply(ask("b")).unwrap_err().to_string().contains("changed"));
+        assert_eq!(has(&p), ["a"]);
     }
 
     fn has(p: &Project) -> Vec<&str> {

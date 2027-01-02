@@ -2,6 +2,7 @@
 
 mod fall;
 mod grid;
+mod lighten;
 mod load;
 mod motion;
 mod plastic;
@@ -13,6 +14,7 @@ use yard_kernel::{Error, Piece, Result};
 use yard_model::{Doc, Values};
 
 pub use fall::fall;
+pub use lighten::{Tried, lighten};
 pub use load::load;
 pub use motion::simulate;
 pub use tip::tip;

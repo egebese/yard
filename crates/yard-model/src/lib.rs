@@ -14,7 +14,7 @@ pub use api::*;
 pub use expr::{Env, Num, eval, tidy};
 pub use mesh::MeshData;
 pub use motion::{Contact, Motion, MotionKind, Run, SimulateRequest, Simulation, Values};
-pub use ops::{Align, NodeInit, Op, OpResult, apply};
+pub use ops::{Align, NodeInit, Op, OpResult, apply, told};
 pub use physics::*;
 pub use printer::*;
 

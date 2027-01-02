@@ -85,6 +85,28 @@ impl Element {
     }
 }
 
+pub type Slopes = [[[f64; 6]; 8]; 8];
+
+/// For each two corners of a box, how the slopes of what they carry go together over it: along x, y, z, and crosswise as xy, yz, zx.
+pub fn slopes(size: DVec3) -> Slopes {
+    let half = size / 2.0;
+    let gauss = 1.0 / 3f64.sqrt();
+    let mut out = [[[0.0; 6]; 8]; 8];
+    for p in CORNERS.map(|c| c.map(|v| v * gauss)) {
+        let slope = CORNERS.map(|c| {
+            let f = |i: usize| 1.0 + c[i] * p[i];
+            [c[0] * f(1) * f(2) / 8.0 / half.x, c[1] * f(0) * f(2) / 8.0 / half.y, c[2] * f(0) * f(1) / 8.0 / half.z]
+        });
+        for (a, [ax, ay, az]) in slope.iter().enumerate() {
+            for (b, [bx, by, bz]) in slope.iter().enumerate() {
+                let own = [ax * bx, ay * by, az * bz, ax * by + ay * bx, ay * bz + az * by, az * bx + ax * bz];
+                out[a][b].iter_mut().zip(own).for_each(|(sum, v)| *sum += v * half.element_product());
+            }
+        }
+    }
+    out
+}
+
 /// Where to cut along one axis: at flat faces and under their skin, biggest first, and evenly in between. Each comes with its place, its area and how near another cut may be.
 fn cuts(faces: &mut [(f64, f64, f64)], span: [f64; 2], step: f64) -> Vec<f64> {
     faces.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -151,8 +173,8 @@ impl Grid {
         DVec3::from([0, 1, 2].map(|i| self.lines[i][node[i]]))
     }
 
-    /// Cuts the parts into boxes about `step` wide. `insides` has where each is infill.
-    pub fn new(parts: &[&Piece], insides: &[Option<Inside>], printing: &Printing, span: [DVec3; 2], step: f64) -> Grid {
+    /// Cuts the parts into boxes of about the size `step`. `insides` has where each is infill.
+    pub fn new(parts: &[&Piece], insides: &[Option<Inside>], printing: &Printing, span: [DVec3; 2], step: DVec3) -> Grid {
         let mut faces: [Vec<(f64, f64, f64)>; 3] = Default::default();
         for (p, inside) in parts.iter().zip(insides) {
             let mut flat: [HashMap<(i64, bool), f64>; 3] = Default::default();
@@ -167,7 +189,7 @@ impl Grid {
             for (axis, (all, own)) in faces.iter_mut().zip(flat).enumerate() {
                 for ((at, out), area) in own {
                     let at = at as f64 / 1000.0;
-                    all.push((at, area, step / 3.0));
+                    all.push((at, area, step[axis] / 3.0));
                     if inside.is_some() {
                         let up = p.bed.map_or(DVec3::Z, |bed| bed.inverse() * DVec3::Z)[axis] * if out { 1.0 } else { -1.0 };
                         let deep = if up > 0.99 {
@@ -177,12 +199,12 @@ impl Grid {
                         } else {
                             printing.side
                         };
-                        all.push((if out { at - deep } else { at + deep }, 0.5 * area, (step / 3.0).min(0.6 * deep)));
+                        all.push((if out { at - deep } else { at + deep }, 0.5 * area, (step[axis] / 3.0).min(0.6 * deep)));
                     }
                 }
             }
         }
-        let lines: [Vec<f64>; 3] = std::array::from_fn(|i| cuts(&mut faces[i], [span[0][i], span[1][i]], step));
+        let lines: [Vec<f64>; 3] = std::array::from_fn(|i| cuts(&mut faces[i], [span[0][i], span[1][i]], step[i]));
         let [nx, ny, nz] = Self::counts(&lines);
         // How much of each box is filled, from the lengths of four upright lines through it inside each part.
         let mut best: Vec<(f64, f64, u32)> = vec![(0.0, 0.0, 0); nx * ny * nz];

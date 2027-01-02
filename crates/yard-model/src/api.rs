@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Doc, Op, Values, View};
+use crate::{Doc, LightenRequest, LoadRequest, LoadResult, Op, Values, View};
 
 /// Everything a client shows. The server pushes the whole state on every change; meshes travel separately, by hash.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,6 +168,16 @@ pub struct OpsRequest {
     /// Merges into the last undo step when that has the same key: a slider drag is one step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coalesce: Option<String>,
+    /// For edits that were worked out from a scene: they are only made while it is still that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_at: Option<OnlyAt>,
+}
+
+/// A project as it was: its `State::path` and `State::rev`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OnlyAt {
+    pub path: String,
+    pub rev: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -366,6 +376,36 @@ pub enum PanelName {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShowMessage {
     pub show: Show,
+}
+
+/// What an agent does, for editors to show while it happens. They get each over the WebSocket as `{"live": …}`; none of it changes the document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Watch {
+    /// How its edits came together, step by step. Comes before the `State` that has them all, which is the last step's.
+    Build(Vec<BuildStep>),
+    /// What it is at that takes a moment: "Testing with 3 kg".
+    Doing(String),
+    /// It is done with that.
+    Done,
+    /// The load test it ran.
+    Tested(Box<(LoadRequest, LoadResult)>),
+    /// The search for a lighter part that it started, and its answer once there is one: `GET /api/lighten/{id}`.
+    Lightening(Box<LightenRequest>, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildStep {
+    /// "Adding Upper screw"
+    pub label: String,
+    /// The objects it is about.
+    pub ids: Vec<String>,
+    pub state: State,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WatchMessage {
+    pub live: Watch,
 }
 
 /// What a program that hosts an agent gets over `GET /ws/host`: a request the user typed under Ask in the editor, with what is selected.

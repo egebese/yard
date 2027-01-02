@@ -89,6 +89,10 @@ pub struct Engine {
     pub drag: Drag,
     pub hot: Option<Handle>,
     flashes: HashMap<String, f64>,
+    /// Objects a step of the agent's brought, and when each began to come in: `None` until its mesh is there.
+    arriving: HashMap<String, Option<f64>>,
+    /// When the user last moved the camera himself.
+    pub(super) steered: f64,
     pub ghost: Option<(&'static str, Mat4)>,
     pub space: bool,
     /// W, A, S, D as they are held down, each by the physical key that pressed it.
@@ -129,6 +133,8 @@ pub fn mount(canvas: HtmlCanvasElement) {
         drag: Drag::None,
         hot: None,
         flashes: HashMap::new(),
+        arriving: HashMap::new(),
+        steered: f64::NEG_INFINITY,
         ghost: None,
         space: false,
         held: Default::default(),
@@ -180,6 +186,12 @@ fn rgb(hex: &str) -> [f32; 3] {
     [(v >> 16) & 255, (v >> 8) & 255, v & 255].map(|c| c as f32 / 255.0)
 }
 
+/// Milliseconds an object the agent added takes to come in, and the size it starts from.
+const ARRIVE: f64 = 300.0;
+const SMALL: f32 = 0.85;
+/// The camera is not taken anywhere this long after the user moved it himself.
+const HANDS_OFF: f64 = 4000.0;
+
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
@@ -223,6 +235,8 @@ impl Engine {
         again |= self.place_tick(now);
         self.flashes.retain(|_, start| now - *start < 1500.0);
         again |= !self.flashes.is_empty();
+        self.arriving.retain(|_, start| start.is_none_or(|start| now - start < ARRIVE));
+        again |= self.arriving.values().any(Option::is_some);
         if (self.dirty || again) && self.canvas.client_width() > 0 {
             self.dirty = false;
             self.draw(now);
@@ -248,7 +262,7 @@ impl Engine {
             return false;
         }
         let seconds = ((now - self.panned) / 1000.0).clamp(0.0, 0.05) as f32;
-        self.panned = now;
+        (self.panned, self.steered) = (now, now);
         let [w, a, s, d] = self.held.each_ref().map(|k| k.is_some() as u8 as f32);
         // An object or a sketch point being dragged stays under the pointer.
         if !matches!(self.drag, Drag::Xform(_) | Drag::Sketch | Drag::Pull(_)) {
@@ -421,6 +435,56 @@ impl Engine {
         self.invalidate();
     }
 
+    /// What a step of the agent's brought: `new` objects grow into their place with its glow, each as soon as its mesh is there; `changed` ones glow.
+    pub fn arrive(&mut self, new: Vec<String>, changed: &[String]) {
+        self.flash(changed);
+        // Asked for less motion, they are just there.
+        if place::calm() {
+            return self.flash(&new);
+        }
+        let start = now();
+        for id in new {
+            let there = self.shown.contains_key(&id);
+            if there {
+                self.flashes.insert(id.clone(), start);
+            }
+            self.arriving.insert(id, there.then_some(start));
+        }
+    }
+
+    /// The agent's steps are over: nothing waits to come in any more.
+    pub fn arrived(&mut self) {
+        self.arriving.retain(|_, start| start.is_some());
+    }
+
+    /// Whether every mesh of the state that is shown is there.
+    pub fn ready(&self) -> bool {
+        self.loading.is_empty()
+    }
+
+    /// Whether the pointer holds something of the model.
+    pub fn holding(&self) -> bool {
+        matches!(self.drag, Drag::Xform(_) | Drag::Sketch | Drag::Pull(_))
+    }
+
+    /// Goes to where something will be, once and smoothly: unless all of it is in view already, or the view is the user's just now.
+    pub fn look_toward(&mut self, [lo, hi]: [Vec3; 2]) {
+        if now() - self.steered < HANDS_OFF || !matches!(self.drag, Drag::None) || self.place.staged.is_some() || previewing() {
+            return;
+        }
+        let to = self.heading();
+        let seen = (0..8).all(|i| {
+            let corner = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+            to.project(corner, self.vp).is_some_and(|p| p.cmpge(Vec2::ZERO).all() && p.cmple(self.vp.size).all())
+        });
+        if !seen {
+            let mut to = to;
+            to.fit(lo, hi, self.vp);
+            to.distance = (to.distance * 1.5).max(90.0);
+            self.fly(to);
+        }
+    }
+
     /// A request failed or ended: nothing is being waited for any more.
     pub fn settle(&mut self) {
         self.preview.clear();
@@ -438,12 +502,18 @@ impl Engine {
         let s = store();
         let mut wanted = vec![];
         let preview_rev = self.preview_rev;
+        let start = now();
         s.peek(|st: &State| {
             let caught_up = preview_rev.is_some_and(|rev| st.rev > rev);
             for (id, ev) in &st.eval {
                 match &ev.mesh {
                     Some(hash) if self.meshes.contains_key(hash) => {
                         self.shown.insert(id.clone(), (hash.clone(), mat(&ev.matrix)));
+                        // What the agent added comes in now that it can be seen.
+                        if let Some(began @ None) = self.arriving.get_mut(id) {
+                            *began = Some(start);
+                            self.flashes.insert(id.clone(), start);
+                        }
                         if caught_up {
                             self.preview.remove(id);
                         }
@@ -461,6 +531,7 @@ impl Engine {
             }
             self.shown.retain(|id, _| st.eval.contains_key(id));
             self.preview.retain(|id, _| st.eval.contains_key(id));
+            self.arriving.retain(|id, _| st.eval.contains_key(id));
             let used: HashSet<&String> = self.shown.values().map(|(hash, _)| hash).collect();
             self.meshes.retain(|hash, _| used.contains(hash) || hash.starts_with("ghost:"));
             self.pickables.retain(|hash, _| used.contains(hash));
@@ -633,6 +704,16 @@ impl Engine {
         if simulating {
             self.sim_upload(&mut renderer, now, self.place.staged.is_some());
             drawn.retain(|d| !self.sim_replaced(&d.id));
+        }
+        // What the agent just added grows into its place, round its own middle.
+        for d in drawn.iter_mut().filter(|_| !self.arriving.is_empty()) {
+            if let Some(Some(start)) = self.arriving.get(&d.id)
+                && let Some([lo, hi]) = self.bounds(std::slice::from_ref(&d.id))
+            {
+                let size = SMALL + (1.0 - SMALL) * ease(((now - start) / ARRIVE).clamp(0.0, 1.0) as f32);
+                let middle = (lo + hi) / 2.0;
+                d.matrix = Mat4::from_translation(middle) * Mat4::from_scale(Vec3::splat(size)) * Mat4::from_translation(-middle) * d.matrix;
+            }
         }
         let sel = s.sel.get_untracked();
         let hover = s.hover.get_untracked();

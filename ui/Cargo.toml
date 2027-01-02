@@ -10,7 +10,8 @@ yard-model.workspace = true
 yard-render.workspace = true
 glam.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# The states of a build are kept as text until each is shown.
+serde_json = { workspace = true, features = ["raw_value"] }
 leptos = { version = "0.8", features = ["csr"] }
 # The installed wasm-bindgen CLI is 0.2.130; this keeps the whole workspace on it.
 wasm-bindgen = "=0.2.130"

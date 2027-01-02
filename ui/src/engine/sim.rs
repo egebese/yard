@@ -42,6 +42,10 @@ pub struct Sim {
     /// The motion whose parts are under the pointer.
     hot: Option<String>,
     show: Show,
+    /// The load test a lighter part is looked for from, set aside while the shapes tried are shown in its place.
+    tested: Option<Box<Loaded>>,
+    /// Shapes shown so far while a lighter part is looked for: each has a key of its own on the GPU.
+    shapes: u32,
 }
 
 /// What a test found, in the view.
@@ -110,6 +114,8 @@ struct Loaded {
     /// The points nearest to where the load is and to where it gives way first.
     load: usize,
     weakest: usize,
+    /// Whether they are shown.
+    marked: bool,
     toward: Vec3,
     /// Whether the bending is shown larger than true, by how much at most for it to read well at the tested weight, and when it began.
     larger: bool,
@@ -481,6 +487,7 @@ impl Engine {
     fn sim_show(&mut self, show: Show) {
         self.sim_unhover();
         self.sim.show = show;
+        self.sim.tested = None;
         if let Some(r) = &mut self.renderer {
             r.retain(|key| !key.starts_with(FIELD));
         }
@@ -516,6 +523,7 @@ impl Engine {
             now: result.clone(),
             load,
             weakest,
+            marked: true,
             toward,
             larger: true,
             room,
@@ -532,6 +540,61 @@ impl Engine {
         auto
     }
 
+    /// The object `id` gives way to a shape that is looked for in its place, in the colours of its stress under `kg`, neither bent nor marked. Shapes that follow each other keep one scale.
+    pub fn sim_shape(&mut self, id: &str, field: LoadField, kg: f64) {
+        let LoadField { mut mesh, moved, used, stress } = field;
+        mesh.edges.clear();
+        mesh.edge_ids.clear();
+        let before = match &self.sim.show {
+            Show::Load(l) if !l.marked => l.tested.stress,
+            _ => 0.0,
+        };
+        let tested = LoadResult { kg, stress: before.max(stress.iter().copied().fold(0.0, f32::max) as f64), ..LoadResult::default() };
+        let mut loaded = Loaded {
+            ids: vec![id.to_owned()],
+            rest: mesh.positions.clone(),
+            moved: vec![[0.0; 3]; moved.len()],
+            mesh,
+            used,
+            stress,
+            map: Map::Stress,
+            values: Vec::new(),
+            most: 0.0,
+            now: tested.clone(),
+            tested,
+            load: 0,
+            weakest: 0,
+            marked: false,
+            toward: Vec3::ZERO,
+            larger: false,
+            room: 1.0,
+            start: 0.0,
+            drawn: None,
+            serial: self.sim.shapes,
+            pickable: None,
+        };
+        self.sim.shapes += 1;
+        loaded.chart();
+        // The load test it began from comes back if the search ends with nothing to keep.
+        if let Show::Load(tested) = std::mem::replace(&mut self.sim.show, Show::Load(Box::new(loaded)))
+            && tested.marked
+        {
+            self.sim.tested = Some(tested);
+        }
+        self.invalidate();
+    }
+
+    /// The search for a lighter shape is over with nothing to keep: the load test it began from is in the view again.
+    pub fn sim_unshape(&mut self) {
+        if let Some(mut tested) = self.sim.tested.take() {
+            tested.drawn = None;
+            self.sim_show(Show::Load(tested));
+        } else if matches!(&self.sim.show, Show::Load(shape) if !shape.marked) {
+            // A search of the agent's began from no test of the user's: the part itself is in view again.
+            self.sim_clear();
+        }
+    }
+
     /// Colours the loaded shape by something else.
     pub fn sim_map(&mut self, map: Map) {
         if let Show::Load(l) = &mut self.sim.show {
@@ -543,7 +606,11 @@ impl Engine {
 
     /// Shows the loaded shape under another weight than the tested one. Answers how many times larger than true its bending reads well.
     pub fn sim_weigh(&mut self, now: &LoadResult) -> f32 {
-        let Show::Load(l) = &mut self.sim.show else { return 1.0 };
+        // While a lighter shape is looked for, the weight is the test's that waits behind it.
+        let l = match (&mut self.sim.tested, &mut self.sim.show) {
+            (Some(l), _) | (None, Show::Load(l)) => l,
+            _ => return 1.0,
+        };
         l.now = now.clone();
         let auto = l.auto();
         self.invalidate();
@@ -597,7 +664,7 @@ impl Engine {
         }
         self.motion_draw(overlay);
         match &self.sim.show {
-            Show::Load(l) => {
+            Show::Load(l) if l.marked => {
                 let (at, weakest) = (Vec3::from(l.mesh.positions[l.load]), Vec3::from(l.mesh.positions[l.weakest]));
                 let reach = self.camera.mm_per_px(at, self.vp) * 56.0;
                 // Onto the surface when it presses, away from it when it pulls.

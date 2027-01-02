@@ -207,6 +207,16 @@ impl Engine {
         let _ = self.canvas.style().set_property("cursor", name);
     }
 
+    /// Whether a press there takes hold of something of the model, rather than only turning the view or picking what is looked at.
+    pub fn grabs(&mut self, ev: &PointerEvent) -> bool {
+        if ev.button() != 0 || self.space || ev.shift_key() || self.place.staged.is_some() {
+            return false;
+        }
+        let at = self.at(ev.client_x() as f64, ev.client_y() as f64);
+        let moves = matches!(store().tool.get_untracked(), Tool::Select | Tool::Move | Tool::Rotate | Tool::Size);
+        self.sketch.is_some() || self.gizmo().is_some_and(|g| g.hit(&self.camera, self.vp, at).is_some()) || (moves && !simulating() && self.pick(at).is_some())
+    }
+
     pub fn pointer_down(&mut self, ev: &PointerEvent) {
         let at = self.at(ev.client_x() as f64, ev.client_y() as f64);
         let _ = self.canvas.set_pointer_capture(ev.pointer_id());
@@ -275,13 +285,13 @@ impl Engine {
         }
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Orbit { last } => {
-                self.anim = None;
+                (self.anim, self.steered) = (None, super::now());
                 self.camera.orbit(at - last);
                 self.cursor("grabbing");
                 self.drag = Drag::Orbit { last: at };
             }
             Drag::Pan { last } => {
-                self.anim = None;
+                (self.anim, self.steered) = (None, super::now());
                 self.camera.pan(at - last, self.vp);
                 self.cursor("grabbing");
                 self.drag = Drag::Pan { last: at };
@@ -422,7 +432,7 @@ impl Engine {
         // A wheel turns in notches of 120; a trackpad scrolls by any amount, and its pinch arrives with ctrl held.
         let notches = js_sys::Reflect::get(ev, &"wheelDeltaY".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32 / 120.0;
         let wheel = ev.delta_mode() != 0 || (dx == 0.0 && notches != 0.0 && notches.fract() == 0.0);
-        self.anim = None;
+        (self.anim, self.steered) = (None, super::now());
         if ev.ctrl_key() || ev.meta_key() {
             self.zoom((dy * 0.01).exp(), at);
         } else if wheel {
@@ -440,7 +450,7 @@ impl Engine {
         let at = self.at(client_x, client_y);
         let over = at.cmpge(Vec2::ZERO).all() && at.cmple(self.vp.size).all();
         let at = if over { at } else { self.vp.size / 2.0 };
-        self.anim = None;
+        (self.anim, self.steered) = (None, super::now());
         self.zoom(1.0 / factor.clamp(0.2, 5.0), at);
         self.invalidate();
     }

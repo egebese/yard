@@ -1,6 +1,6 @@
 ---
 name: yard-strength
-description: 'Use when a printed or built thing in Yard has to carry, hold, hang or take a pull: works out what it may carry from what it is, what it is for, the weight, filament, layer direction, walls and infill, how long, how warm and what happens if it breaks, then says what to change and which trial proves it. Triggers: "kaç kilo taşır", "taşır mı", "dayanır mı", "kırılır mı", "ne kadar ağırlık", "sağlam mı", "yük testi", "hangi filament daha sağlam", "kaç duvar", "dolgu yüzde kaç olsun", "how much weight", "strong enough", "load test", "weight capacity", hook, bracket, shelf, handle, mount that bears weight. For tipping, falling and moving parts see yard-simulate; for slicing see yard-print.'
+description: 'Use when a printed or built thing in Yard has to carry, hold, hang or take a pull: works out what it may carry from what it is, what it is for, the weight, filament, layer direction, walls and infill, how long, how warm and what happens if it breaks, then says what to change and which trial proves it. Also takes away what a part does not need for its weight. Triggers: "hafiflet", "daha az plastik", "lighter", "kaç kilo taşır", "taşır mı", "dayanır mı", "kırılır mı", "ne kadar ağırlık", "sağlam mı", "yük testi", "hangi filament daha sağlam", "kaç duvar", "dolgu yüzde kaç olsun", "how much weight", "strong enough", "load test", "weight capacity", hook, bracket, shelf, handle, mount that bears weight. For tipping, falling and moving parts see yard-simulate; for slicing see yard-print.'
 ---
 # What may it carry?
 
@@ -46,10 +46,26 @@ A thing used in several ways (a hook that is also pulled sideways): one test for
 - **ONLY IF THE WEIGHT CAN NOT MOVE**: it holds where the weight was put, not at another place tried. That is no yes, and no trial is named. Take the lower kg as the rating, or make that place strong enough and test again. A lip keeps a bag in, but someone will hang it on the tip.
 - **"first gives way at"** is a short pull on a poor and on a good print. Only for you: where and how it breaks. Never tell it as what the part holds.
 - **Screws**: the newtons each must hold (10 N ≈ 1 kg). Compare with what the anchor's maker states for that wall. One may take nearly all of it.
+- **"slender parts bow out"**: a strut or post gives way sideways. Shorter, thicker, or tied to its neighbour; stronger plastic does not help.
 - Notes are part of the answer: a sharp inner corner, a plastic too warm.
 - "bends … in the end" in mm: is that still fine for its use?
 
-## 4. Not enough? In this order
+## 4. Enough, with much to spare? Make it lighter
+
+`lighten` (`yard lighten`, the same words as the load test) takes away what a flat printed part does not need: hooks, brackets, arms, side plates. It takes about a minute, changes nothing without `apply`, and is one undo step.
+
+```sh
+yard lighten --ids bracket --kg 3 --hold screws            # says what it would save
+yard lighten --ids bracket --kg 3 --hold screws --apply
+```
+
+- First the shape and the load test as above: it wants a part that is `OK` already, and one part at a time.
+- Give it the **true** weight and use, not less: what is left is just enough for that. Say so, and that nothing else was looked at.
+- Others touch it, or something slides along it? `--outline`, so openings are only inside. Is it leaned on, or pulled another way, too? Then test the lighter part for that as well, before the user prints it.
+- "nothing to spare" is an answer: a part of 8 mm is all walls already. Thinner or fewer walls save more there.
+- Show it (`render`, `show`) before you apply it to something the user designed by eye: it looks different.
+
+## 5. Not enough? In this order
 
 1. **Lay it so the load runs along the layers.** Costs nothing. The list "other ways to make it" has the edit and the kg.
 2. **Shape**, at the weakest place it names: shorten the arm; make it thicker, by √(asked ÷ rated), as strength grows with thickness squared; round inner corners by half the thickness; a rib under the arm; a third screw above.
@@ -58,7 +74,7 @@ A thing used in several ways (a hook that is also pulled sideways): one test for
 
 Test again after each change. Still short: say that this should not be printed, and what to buy or make of wood or metal.
 
-## 5. Tell the user
+## 6. Tell the user
 
 Lead with the verdict and what it is for: "3,5 kg'a kadar uygun: PETG, yan basılmış, 6 duvar, oda sıcaklığı, sürekli asılı". Then: what to slice with, and the trial: **"hang 7 kg on it for a day, with nothing dear beneath, before you use it"**. It passed when nothing cracked, whitened or loosened and it sprang back. Look again after a month, and throw it away when it shows any of these.
 
@@ -66,4 +82,4 @@ Say once that it is an estimate that the trial decides. Offer to note the trial'
 
 ## What it does not know
 
-Blows and drops, thin columns that buckle, threads and inserts, glue, the wall, snap-fits (they are judged by how far they bend), solvents, a cold or moist print. Fibre-filled filament counts as its plain plastic. TPU only for how it bends a little. Say so when one of them matters here, and rely on the trial.
+Blows and drops, threads and inserts, glue, the wall, snap-fits (they are judged by how far they bend), solvents, a cold or moist print. Fibre-filled filament counts as its plain plastic. TPU only for how it bends a little. Say so when one of them matters here, and rely on the trial.

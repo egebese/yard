@@ -7,7 +7,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CloseEvent, MessageEvent, RequestInit, Response, WebSocket};
-use yard_model::{Failure, PrintersMessage, ShowMessage, State};
+use yard_model::{Failure, PrintersMessage, ShowMessage};
 
 use crate::store::store;
 
@@ -144,16 +144,16 @@ pub fn connect(attempt: u32) {
         let read = match first_key(&text) {
             Some("show") => serde_json::from_str::<ShowMessage>(&text).map(|m| s.show(m.show)),
             Some("printers") => serde_json::from_str::<PrintersMessage>(&text).map(|m| crate::printer::take(m.printers)),
-            _ => serde_json::from_str::<State>(&text).map(|state| {
+            Some("live") => crate::live::watch(&text),
+            _ => crate::live::state(text).map(|()| {
                 if !s.connected.get_untracked() {
                     if MET.replace(true) {
                         leptos::task::spawn_local(renew());
                     }
                     // The socket only tells what changes from here on.
                     crate::printer::load();
+                    s.connected.set(true);
                 }
-                s.connected.set(true);
-                s.receive(state);
             }),
         };
         // Most likely a newer server, with a message or something in one that this page does not know. Its page is asked for once:

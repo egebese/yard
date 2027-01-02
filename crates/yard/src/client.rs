@@ -17,8 +17,11 @@ pub struct Client {
     http: ureq::Agent,
 }
 
+/// What requests call themselves that come from the command line or from an agent's tools, not from the editor.
+pub const NAME: &str = "yard-tools";
+
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().proxy(None).http_status_as_error(false).build().into()
+    ureq::Agent::config_builder().user_agent(NAME).proxy(None).http_status_as_error(false).build().into()
 }
 
 fn query(pairs: &[(&str, &str)]) -> String {
@@ -107,7 +110,7 @@ impl Client {
     }
 
     pub fn ops(&self, ops: Vec<Op>, label: String) -> Result<OpResult> {
-        self.post_for("ops", &OpsRequest { ops, author: "agent".into(), label, coalesce: None })
+        self.post_for("ops", &OpsRequest { ops, author: "agent".into(), label, coalesce: None, only_at: None })
     }
 }
 

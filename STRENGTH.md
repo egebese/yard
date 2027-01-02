@@ -66,6 +66,8 @@ Together a solid part of PETG that always carries may be used to 9 % of its stre
 
 It must not bend further than 5 % of its size either.
 
+Slender parts that are pressed bow out sideways before the plastic gives way. Where that would happen is worked out as for perfectly straight ones (linear buckling, [12]); a third of it counts, less what warmth and time take off its stiffness. A real strut is never straight, and how crooked prints are was not measured: the third is judgement.
+
 The weight is also tried where it could slip to: at the ends of the part each way, furthest out, and where the part bends most. `Enough` means rated for the weight at all of these places; else it is `IfItStays`, and no trial is named. They are up to six samples on rough boxes, not every place: a weak spot between them goes unseen, so a load that could plausibly get elsewhere, or pull another way, needs a test of its own. Other ways to make a part are rated where it was put and at the worst of these places on the part as it is.
 
 ## 5. The trial
@@ -77,17 +79,30 @@ Creep can be shown in a day with more weight: `proof` is the weight that, borne 
 | Checked against | Result |
 | --- | --- |
 | Beams and shelves by hand | Bending within 5 %, stress within 12 %, on the surface as well |
+| A column held at its foot, by Euler's formula | Bows out within 5 % of it |
+| Two other finite element programs, NGSolve and scikit-fem, on a solid bar held at one end | 0.376 mm to their 0.375, which is also the textbook's |
 | Another program that knows nothing of Yard, every wall and line of infill in place, 0.5 mm bricks: L-bracket on a bolt | 0.71 mm to its 0.69 solid; 3.43 to 3.54 at 15 % grid; same weakest place |
 | The same: wall hook on two screws | 0.167 mm to 0.167 solid; 0.221 to 0.235 at 6 walls 25 %; 0.433 to 0.423 at 2 walls 15 % |
 | 30 kinds of hollow PLA bars, bent to breaking [9]; only the plastic's strength taken from their solid ones | 0.91 of the measured strength on average, 0.68 to 1.25 at the extremes. The skin's 0.72 was chosen on these bars |
+| Upright PLA walls pulled apart between their layers, 22.8 MPa [14] | A solid poor print is taken to hold 24.8, which is 9 % too much for that filament, and one with infill 17.9. The safety factor has room for it; another filament may still need its own number |
 | PLA tube bent across its layers, 576 to 684 N [10] | Gives way at 251 to 377 N |
 | PLA L-bracket on a bolt, one wall: 280 N at 15 %, 457 N at 30 % infill [11] | First gives way at 64 to 102 N in both |
 
 So the bending is right, bars come out near, and real shapes broke at 1.5 to 7 times what was foretold: plastic yields at the busiest place and hands the load on, and their filament was stronger than ours. The error lies on the safe side in all that was found, which is little: no published test of a printed PETG part with all its sizes was found, and none of Yard's own parts has been broken yet.
 
-**Not in it:** thin columns that buckle, blows and drops, threads, inserts, glue, the wall and its anchors, snap-fits, solvents (PC and ABS crack), sun, wet nylon beyond room moisture, bad layers from a cold or moist print. Filament with fibres is taken for its plain plastic.
+**Not in it:** blows and drops, threads, inserts, glue, the wall and its anchors, snap-fits, solvents (PC and ABS crack), sun, wet nylon beyond room moisture, bad layers from a cold or moist print. Filament with fibres is taken for its plain plastic.
 
 `crates/yard-physics/tests/tests.rs` holds these comparisons. A change of a number here needs a source and those tests.
+
+## Making a part lighter
+
+`yard lighten` takes plastic away from a flat printed part and keeps what the weight needs. It looks for the stiffest shape with ever less plastic: every column of boxes through the layers gets a share of its stiffness, which moves to where it does most work (density method, [13]). The weight is put at all the places of the load test at once. Around what is held and pressed, and around other holes, plastic stays.
+
+What comes out is made into openings with smooth edges and round corners, straight through the layers, so nothing needs supports. Struts are as thick as their walls fill, 3 to 8 mm; what is left standing loose is taken away.
+
+**The search does not judge its own work.** The lightest shapes are built in the project's CAD from the very edits the user would get, checked for printing (one piece, no wall too thin), and rated by this standard like any other part. The first that is `Enough` is the answer. If it saves less than 10 %, there is none: the walls around an opening take plastic too.
+
+It knows this weight at these places and nothing else. A part that is also leaned on, pulled sideways or touched by others needs those tests of its own, or `--outline`.
 
 ## Sources
 
@@ -102,5 +117,8 @@ So the bending is right, bars come out near, and real shapes broke at 1.5 to 7 t
 9. Buss et al. 2026: flexural strength by infill, pattern and direction, [10.3390/jmmp10010021](https://doi.org/10.3390/jmmp10010021)
 10. Kuznetsov et al. 2018: strength of PLA across layers, [10.3390/polym10030313](https://doi.org/10.3390/polym10030313)
 11. Noor 2026: stress-guided infill in L-brackets, [Polymers 18, 2321](https://www.mdpi.com/2073-4360/18/19/2321)
+12. Ferrari, Sigmund, Guest 2021: topology optimization with linearized buckling criteria, [arXiv 2101.02973](https://arxiv.org/abs/2101.02973)
+13. Sigmund and others: density methods and their filters, [TopOpt, DTU](https://www.topopt.mek.dtu.dk/apps-and-software/efficient-topology-optimization-in-matlab)
+14. Perez, Celik, Karkkainen 2021: strength between the layers of printed PLA, [PMC9828590](https://pmc.ncbi.nlm.nih.gov/articles/PMC9828590/)
 
 The strengths, spreads and softening temperatures are from the makers' data sheets. The straight line for warmth, the factors for `little` and `high`, the shares of nylon and TPU, and all numbers of wood, metal, acrylic and glass are judgement.

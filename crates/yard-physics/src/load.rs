@@ -2,6 +2,8 @@
 //! `STRENGTH.md` has the method, the standard behind the rating and what both were checked against.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faer::prelude::Solve;
 use faer::sparse::linalg::solvers::{Llt, SymbolicLlt};
@@ -9,7 +11,7 @@ use faer::sparse::{SparseColMat, Triplet};
 use faer::{Col, Side};
 use glam::{DQuat, DVec3};
 use yard_kernel::{Bore, Piece, Result};
-use yard_model::{Allowed, Doc, Env, Lasts, LoadField, LoadPart, LoadRequest, LoadResult, MATERIALS, Material, MeshData, Op, Pick, Printing, Proof, Screw, Slipped, Stakes, Try, euler};
+use yard_model::{Allowed, Break, Doc, Env, Lasts, LoadField, LoadPart, LoadRequest, LoadResult, MATERIALS, Material, MeshData, Op, Pick, Printing, Proof, Screw, Slipped, Stakes, Try, euler};
 
 use crate::grid::{CORNERS, EIGHTHS, Element, Grid, corner};
 use crate::plastic::{Inside, REACH, Stuff, Used};
@@ -21,49 +23,55 @@ const BOXES: f64 = 22_000.0;
 const FEWER: f64 = 7_000.0;
 /// Holes up to this wide take screws.
 const WIDEST_SCREW: f64 = 12.0;
+/// Slender parts bow out before the weight that would do it to perfectly straight ones: only this share of that counts.
+const STRAIGHT: f64 = 1.0 / 3.0;
 /// Further than this share of its size a thing must not bend: it would no longer be what was worked out.
 const TOO_FAR: f64 = 0.05;
 
 /// What stays the same whatever the parts are made of.
-struct Test<'a> {
-    pieces: &'a [Piece],
-    parts: Vec<&'a Piece>,
-    req: &'a LoadRequest,
-    toward: DVec3,
-    span: [DVec3; 2],
-    volume: f64,
-    screws: Vec<Bore>,
+pub struct Test<'a> {
+    pub pieces: &'a [Piece],
+    pub parts: Vec<&'a Piece>,
+    pub req: &'a LoadRequest,
+    pub toward: DVec3,
+    pub span: [DVec3; 2],
+    pub volume: f64,
+    pub screws: Vec<Bore>,
 }
 
 /// What the parts are made of and how they are printed.
 #[derive(Clone)]
-struct Made {
-    materials: Vec<Material>,
-    beds: Vec<Option<DQuat>>,
-    printing: Printing,
+pub struct Made {
+    pub materials: Vec<Material>,
+    pub beds: Vec<Option<DQuat>>,
+    pub printing: Printing,
 }
 
 /// The equations of a test, ready for weights.
-struct Model {
-    step: f64,
-    grid: Grid,
+pub struct Model {
+    /// No other model has it; `soften` makes it another one.
+    id: usize,
+    pub step: f64,
+    pub grid: Grid,
     stuffs: Vec<Stuff>,
     elements: HashMap<Kind, Element>,
-    reached: Vec<bool>,
+    pub reached: Vec<bool>,
     corners: Vec<[usize; 8]>,
     nodes: Vec<[usize; 3]>,
     /// Where each node's three unknowns start; `None` where it is held.
     unknown: Vec<Option<usize>>,
-    held: Vec<DVec3>,
+    pub held: Vec<DVec3>,
     /// Nodes whose stress means something: not next to a held one.
     judged: Vec<bool>,
+    /// The share of its stiffness that each box has: all of it, but where a shape is being looked for.
+    pub stands: Vec<f64>,
     matrix: SparseColMat<usize, f64>,
     symbolic: SymbolicLlt<usize>,
     wall: Vec<Leaning>,
     /// N/mm that a node at the wall is pushed back with.
     hard: f64,
     /// The outsides that meet the weight first.
-    open: Vec<usize>,
+    pub open: Vec<usize>,
     axis: usize,
     from_above: bool,
 }
@@ -77,13 +85,23 @@ type Holds = (HashSet<[usize; 3]>, Option<(usize, bool)>);
 /// Boxes of one size, material and share of skin are alike.
 type Kind = ([i64; 3], usize, u8);
 
-struct Bent {
-    shift: Vec<DVec3>,
+pub struct Bent {
+    pub shift: Vec<DVec3>,
     used: Nodal<Used>,
     /// MPa in the plastic there: of the skin, where there is one.
     stress: Nodal<f64>,
     /// The places at the wall, and whether they lean on it.
-    leans: Vec<(DVec3, bool)>,
+    pub leans: Vec<(DVec3, bool)>,
+    /// The solved equations of just that, for more loads on them.
+    solver: Option<Arc<Solver>>,
+}
+
+/// Equations solved for whatever leans on the wall. Finding it is most of the work of a test.
+struct Solver {
+    /// The model it is of.
+    model: usize,
+    leans: Vec<bool>,
+    factor: Llt<usize, f64>,
 }
 
 impl Bent {
@@ -99,16 +117,39 @@ struct Leaning {
     way: f64,
 }
 
+/// A number not given before.
+fn fresh() -> usize {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
 fn failed() -> yard_kernel::Error {
     yard_kernel::Error("the parts can't be worked out: something in them is hardly connected".into())
 }
 
-fn axis_of(way: DVec3) -> usize {
+/// The largest eigenvalue of a symmetric matrix with numbers only on its diagonal and `beside` it, by halving.
+fn largest(diagonal: &[f64], beside: &[f64]) -> f64 {
+    let reach = diagonal.iter().map(|d| d.abs()).fold(0.0, f64::max) + 2.0 * beside.iter().map(|b| b.abs()).fold(0.0, f64::max);
+    let (mut lo, mut hi) = (-reach, reach);
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        // All are below `mid` when no pivot of the matrix less `mid` is above 0.
+        let mut pivot = -1.0;
+        let below = diagonal.iter().enumerate().all(|(i, d)| {
+            pivot = d - mid - if i > 0 { beside[i - 1] * beside[i - 1] / pivot } else { 0.0 };
+            pivot < 0.0
+        });
+        if below { hi = mid } else { lo = mid }
+    }
+    (lo + hi) / 2.0
+}
+
+pub fn axis_of(way: DVec3) -> usize {
     way.abs().to_array().iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(2, |(i, _)| i)
 }
 
 /// The holes that screws go through: as many side by side as there are, rather across the load than along it.
-fn screws(parts: &[&Piece], toward: DVec3) -> Vec<Bore> {
+pub fn screws(parts: &[&Piece], toward: DVec3) -> Vec<Bore> {
     let way = |b: &Bore| (b.ends[1] - b.ends[0]).normalize_or_zero();
     let mut bores: Vec<Bore> = parts.iter().flat_map(|p| p.bores.iter().copied()).filter(|b| b.d <= WIDEST_SCREW && way(b) != DVec3::ZERO).collect();
     // The narrowest of holes on one axis is the screw's, the others are for its head.
@@ -132,10 +173,10 @@ impl Test<'_> {
     fn grid(&self, made: &Made, boxes: f64) -> (Grid, f64) {
         let insides: Vec<Option<Inside>> = self.parts.iter().zip(&made.materials).zip(&made.beds).map(|((p, m), bed)| m.layers.and(*bed).and_then(|bed| Inside::new(&p.solid, bed, &made.printing))).collect();
         let mut step = (self.volume / boxes).cbrt();
-        let mut grid = Grid::new(&self.parts, &insides, &made.printing, self.span, step);
+        let mut grid = Grid::new(&self.parts, &insides, &made.printing, self.span, DVec3::splat(step));
         while grid.cells.len() as f64 > 1.8 * boxes {
             step *= 1.2;
-            grid = Grid::new(&self.parts, &insides, &made.printing, self.span, step);
+            grid = Grid::new(&self.parts, &insides, &made.printing, self.span, DVec3::splat(step));
         }
         (grid, step)
     }
@@ -207,6 +248,10 @@ impl Test<'_> {
 
     fn model(&self, made: &Made, boxes: f64) -> Result<Model> {
         let (grid, step) = self.grid(made, boxes);
+        self.model_of(made, grid, step)
+    }
+
+    pub fn model_of(&self, made: &Made, grid: Grid, step: f64) -> Result<Model> {
         let (held, wall) = self.holds(&grid, step)?;
 
         // Only what hangs together with a held place, box face to box face, can carry anything.
@@ -266,19 +311,7 @@ impl Test<'_> {
         let mut entries: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(grid.cells.len() * 300);
         for (i, cell) in grid.cells.iter().enumerate().filter(|(i, _)| reached[*i]) {
             let e = elements.entry(kind(&grid, i)).or_insert_with(|| Element::new(grid.size(cell.at), &stuffs[cell.piece].mix(cell.skin as f64 / EIGHTHS as f64)));
-            for (a, row) in corners[i].iter().enumerate() {
-                let Some(row) = unknown[*row] else { continue };
-                for (b, col) in corners[i].iter().enumerate() {
-                    let Some(col) = unknown[*col] else { continue };
-                    for r in 0..3 {
-                        for c in 0..3 {
-                            if row + r >= col + c {
-                                entries.push(Triplet::new(row + r, col + c, cell.filled * e.stiffness[a * 3 + r][b * 3 + c]));
-                            }
-                        }
-                    }
-                }
-            }
+            each_entry(&corners[i], &unknown, |row, col, a, b| entries.push(Triplet::new(row, col, cell.filled * e.stiffness[a][b])));
         }
         let matrix = SparseColMat::<usize, f64>::try_new_from_triplets(free, free, &entries).map_err(|_| failed())?;
         drop(entries);
@@ -311,7 +344,24 @@ impl Test<'_> {
             judged = unknown.iter().map(Option::is_some).collect();
         }
         let held = held.iter().map(|n| grid.point(*n)).collect();
-        Ok(Model { judged, step, grid, stuffs, elements, reached, corners, nodes, unknown, held, matrix, symbolic, wall, hard, open, axis, from_above })
+        Ok(Model { id: fresh(), stands: vec![1.0; grid.cells.len()], judged, step, grid, stuffs, elements, reached, corners, nodes, unknown, held, matrix, symbolic, wall, hard, open, axis, from_above })
+    }
+}
+
+/// Every number of a box that goes into the lower half of the equations: its row and column there, and in the box's own.
+fn each_entry(corners: &[usize; 8], unknown: &[Option<usize>], mut f: impl FnMut(usize, usize, usize, usize)) {
+    for (a, row) in corners.iter().enumerate() {
+        let Some(row) = unknown[*row] else { continue };
+        for (b, col) in corners.iter().enumerate() {
+            let Some(col) = unknown[*col] else { continue };
+            for r in 0..3 {
+                for c in 0..3 {
+                    if row + r >= col + c {
+                        f(row + r, col + c, a * 3 + r, b * 3 + c);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -322,7 +372,7 @@ fn kind(grid: &Grid, i: usize) -> Kind {
 
 impl Model {
     /// The middle of the side of a box that the weight meets.
-    fn face(&self, i: usize) -> DVec3 {
+    pub fn face(&self, i: usize) -> DVec3 {
         let at = self.grid.cells[i].at;
         let mut p = self.grid.point(at) + self.grid.size(at) / 2.0;
         p[self.axis] = self.grid.lines[self.axis][at[self.axis] + self.from_above as usize];
@@ -330,16 +380,39 @@ impl Model {
     }
 
     /// The boxes under a foot `wide` at `p`; the nearest one when it is narrower than they are.
-    fn under(&self, p: DVec3, wide: f64) -> Vec<usize> {
+    pub fn under(&self, p: DVec3, wide: f64) -> Vec<usize> {
         let outside = || (0..self.grid.cells.len()).filter(|i| self.grid.beside(self.grid.cells[*i].at, self.axis, self.from_above).is_none());
         let near: Vec<usize> = outside().filter(|i| self.face(*i).distance(p) <= wide / 2.0).collect();
         if near.is_empty() { outside().min_by(|a, b| self.face(*a).distance(p).total_cmp(&self.face(*b).distance(p))).into_iter().collect() } else { near }
     }
 
     /// Presses with `newtons` on the outsides of these boxes.
-    fn press(&self, pressed: &[usize], toward: DVec3, newtons: f64, like: Option<&Bent>) -> Result<Bent> {
-        let free = self.matrix.ncols();
-        let mut force = Col::<f64>::zeros(free);
+    pub fn press(&self, pressed: &[usize], toward: DVec3, newtons: f64, like: Option<&Bent>) -> Result<Bent> {
+        let force = self.force(pressed, toward, newtons);
+        // A wall pushes back but does not pull: which nodes lean on it is found by trying, from what a similar case found.
+        let mut leans: Vec<bool> = self.wall.iter().map(|w| like.is_none_or(|like| like.leaning(self.grid.point(self.nodes[w.node])))).collect();
+        let own = |leans: &[bool]| Ok::<_, yard_kernel::Error>(Arc::new(Solver { model: self.id, leans: leans.to_vec(), factor: self.factor(leans)? }));
+        let mut solver = match like.and_then(|like| like.solver.as_ref()).filter(|s| s.model == self.id && s.leans == leans) {
+            Some(same) => same.clone(),
+            None => own(&leans)?,
+        };
+        let mut solved = solver.factor.solve(&force);
+        for _ in 0..8 {
+            let now = self.leaning(&solved);
+            let changed = now.iter().zip(&leans).filter(|(a, b)| a != b).count();
+            if changed * 50 <= now.len() {
+                break;
+            }
+            leans = now;
+            solver = own(&leans)?;
+            solved = solver.factor.solve(&force);
+        }
+        Ok(Bent { solver: Some(solver), ..self.bent(&solved, &leans)? })
+    }
+
+    /// `newtons` spread over the outsides of these boxes.
+    pub fn force(&self, pressed: &[usize], toward: DVec3, newtons: f64) -> Col<f64> {
+        let mut force = Col::<f64>::zeros(self.matrix.ncols());
         let area = |i: usize| self.grid.size(self.grid.cells[i].at).element_product() / self.grid.size(self.grid.cells[i].at)[self.axis];
         let whole: f64 = pressed.iter().map(|i| area(*i)).sum();
         for i in pressed {
@@ -350,28 +423,146 @@ impl Model {
                 }
             }
         }
-        // A wall pushes back but does not pull: which nodes lean on it is found by trying, from what a similar case found.
-        let mut leans: Vec<bool> = self.wall.iter().map(|w| like.is_none_or(|like| like.leaning(self.grid.point(self.nodes[w.node])))).collect();
-        let mut solved = self.factor(&leans)?.solve(&force);
-        for _ in 0..8 {
-            let now: Vec<bool> = self.wall.iter().map(|w| solved[w.at] * w.way > 0.0).collect();
-            let changed = now.iter().zip(&leans).filter(|(a, b)| a != b).count();
-            if changed * 50 <= now.len() {
-                break;
-            }
-            leans = now;
-            solved = self.factor(&leans)?.solve(&force);
-        }
+        force
+    }
+
+    /// Which nodes at the wall this presses against it.
+    pub fn leaning(&self, solved: &Col<f64>) -> Vec<bool> {
+        self.wall.iter().map(|w| solved[w.at] * w.way > 0.0).collect()
+    }
+
+    /// What it does to the part when these displacements answer the load.
+    pub fn bent(&self, solved: &Col<f64>, leans: &[bool]) -> Result<Bent> {
+        let shift = self.shift(solved)?;
+        let (used, stress) = self.used(&shift);
+        let leans = self.wall.iter().zip(leans).map(|(w, on)| (self.grid.point(self.nodes[w.node]), *on)).collect();
+        Ok(Bent { shift, used, stress, leans, solver: None })
+    }
+
+    /// How far each node moves.
+    pub fn shift(&self, solved: &Col<f64>) -> Result<Vec<DVec3>> {
         let shift: Vec<DVec3> = self.unknown.iter().map(|at| at.map_or(DVec3::ZERO, |at| DVec3::new(solved[at], solved[at + 1], solved[at + 2]))).collect();
         if !shift.iter().all(|s| s.is_finite()) {
             return Err(failed());
         }
-        let (used, stress) = self.used(&shift);
-        let leans = self.wall.iter().zip(leans).map(|(w, on)| (self.grid.point(self.nodes[w.node]), on)).collect();
-        Ok(Bent { shift, used, stress, leans })
+        Ok(shift)
     }
 
-    fn factor(&self, leans: &[bool]) -> Result<Llt<usize, f64>> {
+    /// Where each number of each box goes among the matrix's values, for `soften`.
+    pub fn places(&self) -> Vec<u32> {
+        let (ptr, rows) = (self.matrix.symbolic().col_ptr(), self.matrix.symbolic().row_idx());
+        let mut out = Vec::new();
+        for i in (0..self.grid.cells.len()).filter(|i| self.reached[*i]) {
+            each_entry(&self.corners[i], &self.unknown, |row, col, _, _| out.push((ptr[col] + rows[ptr[col]..ptr[col + 1]].partition_point(|r| *r < row)) as u32));
+        }
+        out
+    }
+
+    /// Gives the boxes other shares of their stiffness.
+    pub fn soften(&mut self, stands: Vec<f64>, places: &[u32]) {
+        self.stands = stands;
+        self.id = fresh();
+        let (_, values) = self.matrix.parts_mut();
+        values.fill(0.0);
+        let mut place = places.iter();
+        for (i, cell) in self.grid.cells.iter().enumerate().filter(|(i, _)| self.reached[*i]) {
+            let (e, share) = (&self.elements[&kind(&self.grid, i)], cell.filled * self.stands[i]);
+            each_entry(&self.corners[i], &self.unknown, |_, _, a, b| {
+                if let Some(at) = place.next() {
+                    values[*at as usize] += share * e.stiffness[a][b];
+                }
+            });
+        }
+    }
+
+    /// Twice the work that bending a box so takes, were it whole.
+    pub fn work(&self, i: usize, shift: &[DVec3]) -> f64 {
+        let u = self.moves(i, shift);
+        let along = |row: &[f64; 24]| row.iter().zip(&u).map(|(k, u)| k * u).sum::<f64>();
+        self.grid.cells[i].filled * self.elements[&kind(&self.grid, i)].stiffness.iter().zip(&u).map(|(row, u)| u * along(row)).sum::<f64>()
+    }
+
+    /// How many times the load it takes until slender parts bow out sideways; `None` where nothing is pressed together. Linear buckling, by Lanczos' method.
+    fn bows(&self, bent: &Bent) -> Result<Option<f64>> {
+        const TURNS: usize = 24;
+        let solver = match &bent.solver {
+            Some(solver) => solver.clone(),
+            None => {
+                let leans: Vec<bool> = bent.leans.iter().map(|l| l.1).collect();
+                Arc::new(Solver { model: self.id, factor: self.factor(&leans)?, leans })
+            }
+        };
+        let solver = &solver.factor;
+        // What the stress in a box adds to its stiffness against its corners moving, the same for all three directions.
+        let mut slopes: HashMap<[i64; 3], Box<crate::grid::Slopes>> = HashMap::new();
+        let mut boxes: Vec<(usize, [[f64; 8]; 8])> = Vec::new();
+        for (i, cell) in self.grid.cells.iter().enumerate().filter(|(i, _)| self.reached[*i]) {
+            let key = kind(&self.grid, i);
+            let (e, u) = (&self.elements[&key], self.moves(i, &bent.shift));
+            let strain: [f64; 6] = std::array::from_fn(|r| e.strain.iter().map(|b| b[r].iter().zip(&u).map(|(a, b)| a * b).sum::<f64>()).sum::<f64>() / 8.0);
+            let skin = cell.skin as f64 / EIGHTHS as f64;
+            let [solid, core] = self.stuffs[cell.piece].stresses(&strain);
+            let stress: [f64; 6] = std::array::from_fn(|k| cell.filled * (skin * solid[k] + (1.0 - skin) * core[k]));
+            let slopes = slopes.entry(key.0).or_insert_with(|| Box::new(crate::grid::slopes(self.grid.size(cell.at))));
+            boxes.push((i, std::array::from_fn(|a| std::array::from_fn(|b| slopes[a][b].iter().zip(&stress).map(|(s, t)| s * t).sum()))));
+        }
+        let free = self.matrix.ncols();
+        let pressed = |v: &Col<f64>| {
+            let mut out = Col::<f64>::zeros(free);
+            for (i, g) in &boxes {
+                let at = self.corners[*i].map(|n| self.unknown[n]);
+                for (a, to) in at.iter().enumerate() {
+                    let Some(to) = to else { continue };
+                    for (b, from) in at.iter().enumerate() {
+                        let Some(from) = from else { continue };
+                        (0..3).for_each(|k| out[to + k] -= g[a][b] * v[from + k]);
+                    }
+                }
+            }
+            out
+        };
+        let dot = |a: &Col<f64>, b: &Col<f64>| (0..free).map(|i| a[i] * b[i]).sum::<f64>();
+        // Any uneven start will do.
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut force = Col::<f64>::from_fn(free, |_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        });
+        let mut way = solver.solve(&force);
+        let mut known: Vec<(Col<f64>, Col<f64>)> = Vec::new();
+        let (mut diagonal, mut beside) = (Vec::new(), Vec::new());
+        for turn in 0..TURNS.min(free) {
+            let norm = dot(&way, &force).max(0.0).sqrt();
+            if !norm.is_finite() {
+                return Err(failed());
+            }
+            if norm < 1e-12 * diagonal.iter().fold(1e-30, |m: f64, d: &f64| m.max(d.abs())) {
+                break;
+            }
+            if turn > 0 {
+                beside.push(norm);
+            }
+            let own = (faer::Scale(1.0 / norm) * &way, faer::Scale(1.0 / norm) * &force);
+            force = pressed(&own.0);
+            way = solver.solve(&force);
+            diagonal.push(dot(&way, &own.1));
+            known.push(own);
+            // Twice, as rounding brings back what was taken out.
+            for _ in 0..2 {
+                for (v, f) in &known {
+                    let c = dot(&way, f);
+                    way -= faer::Scale(c) * v;
+                    force -= faer::Scale(c) * f;
+                }
+            }
+        }
+        let most = largest(&diagonal, &beside);
+        Ok((most > 1e-9).then(|| 1.0 / most))
+    }
+
+    pub fn factor(&self, leans: &[bool]) -> Result<Llt<usize, f64>> {
         let mut matrix = self.matrix.clone();
         let (symbolic, values) = matrix.parts_mut();
         for (w, _) in self.wall.iter().zip(leans).filter(|(_, on)| **on) {
@@ -398,7 +589,7 @@ impl Model {
         for (i, cell) in self.grid.cells.iter().enumerate().filter(|(i, _)| self.reached[*i]) {
             let e = &self.elements[&kind(&self.grid, i)];
             let u = self.moves(i, shift);
-            let volume = cell.filled * self.grid.size(cell.at).element_product();
+            let volume = cell.filled * self.stands[i] * self.grid.size(cell.at).element_product();
             let skin = cell.skin as f64 / EIGHTHS as f64;
             for (n, b) in e.strain.iter().enumerate() {
                 let strain: [f64; 6] = std::array::from_fn(|r| b[r].iter().zip(&u).map(|(a, b)| a * b).sum());
@@ -564,7 +755,27 @@ fn rate(model: &Model, bent: &Bent, made: &Made, req: &LoadRequest) -> (f64, All
     (rated, allowed)
 }
 
+/// The kg at which slender parts bow out, loaded for a moment, and what may be hung on of it for the time and warmth asked.
+fn slender(model: &Model, bent: &Bent, made: &Made, req: &LoadRequest) -> Result<Option<[f64; 2]>> {
+    let softer = made.materials.iter().map(|m| m.allowed(req.lasts, req.warmth, req.stakes).heat / m.creep(req.lasts)).fold(1.0, f64::min);
+    Ok(model.bows(bent)?.map(|times| [req.kg * times, req.kg * times * softer * STRAIGHT]))
+}
+
 pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing) -> Result<(LoadResult, LoadField)> {
+    judge(doc, pieces, req, printing, Look::Around)
+}
+
+/// How closely a load is looked at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// With few boxes: some per cent off.
+    Rough,
+    Well,
+    /// Also at other ways to make what does not hold.
+    Around,
+}
+
+pub fn judge(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing, look: Look) -> Result<(LoadResult, LoadField)> {
     if !(req.kg.is_finite() && req.kg > 0.0 && req.foot.is_finite() && req.foot > 0.0) {
         bail!("the weight in kg and the width of its foot must be above 0");
     }
@@ -596,18 +807,42 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
         Ok((model, bent))
     };
     // Rough boxes tell in a moment where it leans on the wall, and are good enough to compare with.
-    let (rough_model, rough_bent) = bend(&made, FEWER, None)?;
-    let (model, bent) = bend(&made, BOXES, Some(&rough_bent))?;
-    let (rated, allowed) = rate(&model, &bent, &made, req);
+    let rough = bend(&made, FEWER, None)?;
+    let (rough_model, rough_bent) = &rough;
+    let reached_under = |model: &Model, at: DVec3| -> Vec<usize> { model.under(at, req.foot).into_iter().filter(|i| model.reached[*i]).collect() };
+    let tried = rough_model.slips(rough_bent, toward);
+    // None of these needs another.
+    let (fine, bows, there) = std::thread::scope(|s| {
+        let there: Vec<_> = tried
+            .iter()
+            .map(|at| {
+                s.spawn(|| {
+                    let bent = rough_model.press(&reached_under(rough_model, *at), toward, newtons, Some(rough_bent))?;
+                    Ok((rate(rough_model, &bent, &made, req).0, slender(rough_model, &bent, &made, req)?))
+                })
+            })
+            .collect();
+        let bows = s.spawn(|| slender(rough_model, rough_bent, &made, req));
+        let fine = (look != Look::Rough).then(|| bend(&made, BOXES, Some(rough_bent)));
+        let done = |r: std::thread::Result<_>| r.unwrap_or_else(|_| Err(failed()));
+        let there: Vec<Result<(f64, Option<[f64; 2]>)>> = there.into_iter().map(|t| done(t.join())).collect();
+        (fine, bows.join().unwrap_or_else(|_| Err(failed())), there)
+    });
+    let fine = fine.transpose()?;
+    let (model, bent) = fine.as_ref().unwrap_or(&rough);
+    let bows = bows?;
+    let (stress_rated, allowed) = rate(model, bent, &made, req);
+    let least = |rated: f64, bows: Option<[f64; 2]>| bows.map_or(rated, |b| rated.min(b[1]));
+    let rated = least(stress_rated, bows);
     // What a rough answer is in fine ones.
     let busiest = |model: &Model, bent: &Bent| (0..test.parts.len()).filter_map(|i| Some(model.worst(bent, i)?.0.0[0])).fold(0.0, f64::max);
-    let finer = busiest(&rough_model, &rough_bent) / busiest(&model, &bent);
+    let finer = busiest(rough_model, rough_bent) / busiest(model, bent);
     let fine = |r: f64| r * finer;
 
     let mut listed: Vec<(LoadPart, [f64; 2], DVec3)> = Vec::new();
     for (i, p) in test.parts.iter().enumerate() {
         let sag = model.grid.cells.iter().enumerate().filter(|(c, cell)| cell.piece == i && model.reached[*c]).flat_map(|(c, _)| model.corners[c]).map(|n| bent.shift[n].length()).fold(0.0, f64::max);
-        if let Some(((used, how), at)) = model.worst(&bent, i) {
+        if let Some(((used, how), at)) = model.worst(bent, i) {
             listed.push((LoadPart { id: p.id.clone(), material: p.material.id.into(), sag, used: used[0], how }, used, at));
         }
     }
@@ -619,12 +854,11 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
     let sag = bent.shift[far].length();
     let stress = bent.stress.iter().filter(|((n, _), _)| model.judged[*n]).map(|(_, s)| *s).fold(0.0, f64::max);
 
-    let reached_under = |model: &Model, at: DVec3| -> Vec<usize> { model.under(at, req.foot).into_iter().filter(|i| model.reached[*i]).collect() };
     // Every place tried counts, however little worse: that little may be what is missing.
     let mut slipped: Option<Slipped> = None;
-    let tried = rough_model.slips(&rough_bent, toward);
-    for at in tried.iter().copied() {
-        let here = fine(rate(&rough_model, &rough_model.press(&reached_under(&rough_model, at), toward, newtons, Some(&rough_bent))?, &made, req).0);
+    for (at, there) in tried.iter().copied().zip(there) {
+        let (stress, bows) = there?;
+        let here = least(fine(stress), bows);
         if here < slipped.as_ref().map_or(rated, |s| s.rated) {
             slipped = Some(Slipped { rated: here, at: at.into() });
         }
@@ -659,17 +893,18 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
     let day = |lasts| test.parts.iter().map(|p| p.material.allowed(lasts, 23.0, Stakes::Normal).time).fold(1.0, f64::min);
     // Another way to make it has to do at the worst place found here too.
     let anywhere = |made: &Made| -> Result<f64> {
-        let (model, bent) = bend(made, FEWER, Some(&rough_bent))?;
-        let put = rate(&model, &bent, made, req).0;
+        let (model, bent) = bend(made, FEWER, Some(rough_bent))?;
+        let held = |bent: &Bent| Ok::<_, yard_kernel::Error>(least(fine(rate(&model, bent, made, req).0), slender(&model, bent, made, req)?));
+        let put = held(&bent)?;
         let Some(slip) = &slipped else { return Ok(put) };
-        Ok(put.min(rate(&model, &model.press(&reached_under(&model, slip.at.into()), toward, newtons, Some(&bent))?, made, req).0))
+        Ok(put.min(held(&model.press(&reached_under(&model, slip.at.into()), toward, newtons, Some(&bent))?)?))
     };
     let worst = rated.map(|r| slipped.as_ref().map_or(r, |s| s.rated));
-    let tries = if (req.compare || worst.is_none_or(|r| r < req.kg)) && !layered.is_empty() && req.stakes != Stakes::People {
+    let tries = if look == Look::Around && (req.compare || worst.is_none_or(|r| r < req.kg)) && !layered.is_empty() && req.stakes != Stakes::People {
         let ways = tries(doc, &test, &made, &layered);
         let found: Vec<f64> = std::thread::scope(|s| {
             let runs: Vec<_> = ways.iter().map(|(_, made)| s.spawn(|| anywhere(made))).collect();
-            runs.into_iter().map(|run| run.join().ok().and_then(Result::ok).map_or(0.0, fine)).collect()
+            runs.into_iter().map(|run| run.join().ok().and_then(Result::ok).unwrap_or(0.0)).collect()
         });
         let mut tries: Vec<Try> = ways.into_iter().zip(found).map(|((t, _), rated)| Try { rated, ..t }).filter(|t| t.rated > 0.0).collect();
         tries.sort_by(|a, b| b.rated.total_cmp(&a.rated));
@@ -677,27 +912,35 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
     } else {
         Vec::new()
     };
+    // Bowed out, it is as good as broken.
+    let straight = bows.map_or(f64::INFINITY, |b| b[0]);
+    let out = straight < req.kg / used[0];
+    let breaks = [req.kg / used[0], req.kg / good].map(|kg| kg.min(straight));
+    if bows.is_some_and(|b| b[1] < stress_rated) {
+        notes.push("Its slender parts would bow out sideways before the plastic gives way: that decides here. Make them shorter or thicker, or tie them together.".into());
+    }
     let creep = made.materials.iter().map(|m| m.creep(req.lasts)).fold(1.0, f64::max);
     // The parts that are listed come first, in that order.
     let mut order: Vec<usize> = (0..test.parts.len()).collect();
     order.sort_by_key(|i| listed.iter().position(|(p, ..)| p.id == test.parts[*i].id).unwrap_or(usize::MAX));
-    let field = surface(&test.parts, &order, &model, &bent);
+    let field = surface(&test.parts, &order, model, bent, 15_000.0);
     let result = LoadResult {
         rev: 0,
         id: String::new(),
         kg: req.kg,
         rated,
         allowed,
-        breaks: [req.kg / used[0], req.kg / good],
+        breaks,
+        bows: bows.map(|b| b[0]),
         stress,
-        how: weakest.how,
+        how: if out { Break::Bows } else { weakest.how },
         weakest_at: weakest_at.into(),
         sag,
         sag_at: model.grid.point(model.nodes[far]).into(),
         sag_later: sag * creep,
         tried: tried.into_iter().map(Into::into).collect(),
         slipped: slipped.clone().filter(|_| rated.is_some()),
-        screws: if matches!(&req.hold, Pick::Named(n) if n == "screws") { model.pulls(&bent, &test.screws) } else { Vec::new() },
+        screws: if matches!(&req.hold, Pick::Named(n) if n == "screws") { model.pulls(bent, &test.screws) } else { Vec::new() },
         proof: None,
         trial: Proof { kg: (day(Lasts::Hours) / day(req.lasts)).max(0.75 / allowed.safety), hours: if req.lasts == Lasts::Moments { 0.1 } else { 24.0 } },
         printing: (!layered.is_empty()).then_some(*printing),
@@ -709,10 +952,10 @@ pub fn load(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing)
 }
 
 /// The parts' own surfaces, cut finely enough to bend, with what the nearest boxes say.
-fn surface(parts: &[&Piece], order: &[usize], model: &Model, bent: &Bent) -> LoadField {
+pub fn surface(parts: &[&Piece], order: &[usize], model: &Model, bent: &Bent, points: f64) -> LoadField {
     let step = model.step;
     let area: f64 = parts.iter().map(|p| p.solid.surface_area()).sum();
-    let length = (area / 15_000.0).sqrt().max(step);
+    let length = (area / points).sqrt().max(step);
     let mut out = LoadField::default();
     for (nth, i) in order.iter().copied().enumerate() {
         let mesh = yard_kernel::display_mesh(&parts[i].solid.refine_to_length(length));

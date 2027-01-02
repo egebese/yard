@@ -114,7 +114,7 @@ impl Yard {
         tools.add_route(tool("lighten", "Take away what a flat printed part (hook, bracket, arm) does not need to carry its weight: openings straight through its layers, no supports, rated by Yard's standard on the finished shape. Takes about a minute. Only changes the scene if apply is true; one undo takes it back.", write.clone(), |c, a: Lighten| {
             command(c, Cmd::Lighten { weight: a.load.into(), strut: a.strut, outline: a.outline, apply: a.apply })
         }));
-        tools.add_route(tool("shake", "Tell how a part swings when it is pushed and let go, with what it carries on it: how far, how many times a second, how soon it is still, and every way it swings by itself. For monitor arms, camera and phone holders, shelves, lamps. An estimate: real prints swing somewhat slower and further.", read.clone(), |c, a: Shake| {
+        tools.add_route(tool("shake", "Tell how a part swings when it is pushed and let go, with what it carries on it: how far, how many times a second, how soon it is still, and every way it swings by itself. For monitor arms, camera and phone holders, shelves, lamps. An estimate for comparing shapes: measured prints swung slower, and how far they sway was not measured.", read.clone(), |c, a: Shake| {
             run_test(c, Test::Shake { ids: a.ids.join(","), kg: a.kg, at: a.at, foot: a.foot.unwrap_or(60.0), centre: a.centre, hold: a.hold.unwrap_or_else(|| "bottom".into()), push: a.push.unwrap_or(2.0), purpose: a.purpose.unwrap_or(Purpose::Strong), infill: a.infill, walls: a.walls, json: false })
         }));
         tools.add_route(tool("tip", "Estimate stability, centre of gravity, tilt angle and push needed to tip the assembly.", read.clone(), |c, a: Tip| {

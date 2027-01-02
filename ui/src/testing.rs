@@ -1334,7 +1334,7 @@ pub fn Tests() -> impl IntoView {
                         </div>
                         <p class="pane-note">{shown}</p>
                         <button type="button" class="btn small block" on:click=move |_| clear()>{icon(icons::SHAPE_BOX)}"Back to the model"</button>
-                        <p class="pane-note">"Real prints swing up to a quarter slower than worked out, and then up to 1.8 times as far. A wall or desk that gives adds to it."</p>
+                        <p class="pane-note">"An estimate. Three printed bars measured in a lab swung 3 to 25 % slower than worked out. How far prints sway was not measured: it may be about 1.8 times as far, or more. A wall or desk that gives adds to it."</p>
                     </div>
                 }
                 .into_any()

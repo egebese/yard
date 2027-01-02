@@ -894,7 +894,7 @@ fn run_test(c: &Client, test: Test) -> Result<String> {
             }
             let way = |v: [f64; 3]| format!("[{}]", v.map(|x| n((x * 100.0).round() / 100.0)).join(", "));
             writeln!(text, "pushed with {} N towards {} at {} it gives {} mm; let go, it swings that far {} times a second and is down to a tenth after {} to {} s", n(r.push), way(r.toward), place(r.at), figures(r.sway), figures(r.hz), figures(r.still[0]), figures(r.still[1]))?;
-            writeln!(text, "with {} kg on it, itself {} kg. Real prints swung up to a quarter slower than worked out, and then give up to 1.8 times as far; a wall, desk or joint that gives adds to that", n(r.kg), figures(r.own))?;
+            writeln!(text, "with {} kg on it, itself {} kg. Three printed bars measured in a lab swung 3 to 25 % slower than worked out. How far a push moves a print was not measured: by that pace perhaps 1.8 times as far, which is an estimate and no limit. A wall, desk or joint that gives adds to it", n(r.kg), figures(r.own))?;
             for s in &r.swings {
                 writeln!(text, "  {} times a second, towards {}: {} of what the push does", figures(s.hz), way(s.way), percent(s.share))?;
             }

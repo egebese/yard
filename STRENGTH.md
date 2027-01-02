@@ -120,7 +120,7 @@ It knows this weight at these places and nothing else. A part that is also leane
 | The same with 20 kg whose centre is 40 mm beyond its end, by hand | Within 1.5 %, how fast and how far |
 | Printed bars of 150 × 15 × 3 mm, struck in the lab [15], first and second bend | PLA 3 to 8 % quicker than it was, ABS 9 to 19 %, PETG 29 to 33 % |
 
-**A real print swings slower than this says**, by up to a quarter, and then gives up to 1.8 times as far: one bar of each plastic was measured, all three to the same side. The wall, the desk, screws and joints are taken for firm; each that gives makes it slower still. It is an estimate for comparing shapes, and for seeing early that something will wobble. TPU is not followed.
+**Expect a real print to swing slower than this says.** The three bars, one of each plastic, were 3 to 25 % slower. Only how fast they swung and how soon they were still was measured, never how far a push moved them. If all of that comes from plastic that is softer than taken here, with the same weight swinging, the slowest would give about 1.8 times as far (1.33²): an estimate, neither a measurement nor a limit. The wall, the desk, screws and joints are taken for firm; each that gives makes it slower still. It is an estimate for comparing shapes, and for seeing early that something will wobble. TPU is not followed.
 
 ## Sources
 

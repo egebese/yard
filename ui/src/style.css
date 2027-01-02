@@ -433,6 +433,9 @@ code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(-
 .issue { display: flex; align-items: flex-start; gap: 6px; }
 .issue-go { display: flex; flex: 1; min-width: 0; gap: 8px; padding: 6px; border-radius: 8px; text-align: left; color: var(--t2); line-height: 1.4; font-size: 12.5px; }
 .issue-go:hover { background: rgb(255 255 255 / 0.05); color: var(--t1); }
+.issue-go[aria-pressed="true"] { background: rgb(255 255 255 / 0.08); color: var(--t1); }
+.issue-go[aria-pressed="true"] .issue-ic { color: var(--accent); }
+.row-more { flex: none; color: var(--t3); font-size: 12px; white-space: nowrap; }
 .issue-ic { display: grid; flex: none; margin-top: 1px; color: var(--t3); }
 .issue.error .issue-ic { color: var(--error); }
 .issue.warning .issue-ic { color: var(--warn); }
@@ -775,13 +778,13 @@ form.machine .acts .btn { flex: 0 1 auto; }
 .scale-ticks span:first-child { translate: 0 0; }
 .scale-ticks span:last-child { translate: -100% 0; }
 .scale .card-note b { color: var(--t1); font-weight: 600; }
-.scale .legend.marks, .loaded .facts, .loaded .slider { padding: 0 3px; font-size: 12px; }
+.scale .legend.marks, .loaded .facts, .loaded .slider, .swung .slider { padding: 0 3px; font-size: 12px; }
 .loaded .facts { font-variant-numeric: tabular-nums; }
 .loaded .facts .ok { color: var(--ok); }
 .loaded .facts .warning { color: var(--warn); }
 .loaded .facts .error { color: var(--error); }
-.loaded .slider { gap: 8px; color: var(--t2); }
-.loaded .slider output { flex-basis: 50px; color: var(--t1); font-weight: 500; font-variant-numeric: tabular-nums; }
+.loaded .slider, .swung .slider { gap: 8px; color: var(--t2); }
+.loaded .slider output, .swung .slider output { flex-basis: 50px; color: var(--t1); font-weight: 500; font-variant-numeric: tabular-nums; }
 .loaded .card-note { color: var(--t3); font-size: 11px; }
 /* The search for a lighter shape, where the scale is: its figures keep their place from shape to shape. */
 .lighter .scale-head { align-items: center; }

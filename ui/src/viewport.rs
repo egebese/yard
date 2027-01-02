@@ -153,6 +153,7 @@ pub fn Viewport() -> impl IntoView {
             {move || s.gpu_error.get().map(|e| view! { <div class="stage-msg" role="alert"><strong>"The 3D view could not start"</strong><span>{e}</span></div> })}
             {move || s.placing.get().then(|| view! { <div class="status low" role="status"><span class="note">{icon(icons::CROSSHAIR)}"Click the point on the model"<kbd>"Esc"</kbd></span></div> })}
             <LoadScale />
+            <ShakeScale />
             <Lighter />
             // A place has the view to itself as well: nothing is edited there.
             <Show when=move || s.mode.get() == Mode::Scene>
@@ -206,6 +207,68 @@ fn round_up(v: f64) -> f64 {
     ten * [1.0, 2.0, 5.0].into_iter().find(|m| v <= m * ten * 1.001).unwrap_or(10.0)
 }
 
+/// The colours of a tested shape from little to much, as the bar of their scale.
+fn ramp() -> String {
+    format!("background:linear-gradient(to right,{})", RAMP.map(|[r, g, b]| format!("rgb({r} {g} {b})")).join(","))
+}
+
+/// The numbers under that bar, from nothing to `top`.
+fn ticks(top: f64) -> impl IntoView {
+    // Quarters where they are round: of two figures at most.
+    let round = |v: f64| {
+        let figure = 10_f64.powf(v.log10().floor() - 1.0);
+        ((v / figure).round() * figure - v).abs() < v * 1e-6
+    };
+    let parts = if round(top / 4.0) && round(top * 0.75) { 4 } else { 2 };
+    (0..=parts).map(|i| view! { <span style=format!("left:{}%", 100 * i / parts)>{three(top * i as f64 / parts as f64)}</span> }).collect_view()
+}
+
+/// What the colours of a swinging shape stand for, with the push it is shown under: for as long as a shake test's result is shown.
+#[component]
+fn ShakeScale() -> impl IntoView {
+    let s = store();
+    let seen = Memo::new(move |_| s.shake.with(|shown| shown.as_ref().map(|shown| (shown.seen, shown.way == shown.main))));
+    // The slider ends at ten times a light touch; a harder push typed takes it further.
+    let most = move || s.shake_push.get().max(20.0);
+    let pushed = move || seen.get().is_some_and(|(_, pushed)| pushed);
+    view! {
+        <Show when=move || seen.with(Option::is_some)>
+            <div class="card glass scale swung" role="group" aria-label="How far it swings">
+                <div class="scale-head"><strong>"How far it swings"</strong><span>{move || if pushed() { "mm" } else { "% of the furthest" }}</span></div>
+                <div class="scale-bar" style=ramp()></div>
+                <div class="scale-ticks">{move || seen.get().map(|(seen, _)| ticks(seen.top))}</div>
+                <p class="card-note">
+                    {move || {
+                        seen.get().map(|(seen, pushed)| {
+                            if pushed { format!("Each place, pushed with {} N and let go.", fmt(seen.push)) } else { "This way alone. How far it goes depends on what shakes it.".to_owned() }
+                        })
+                    }}
+                </p>
+                // The push says how far it swings: only where it is what is shown.
+                <Show when=pushed>
+                    <label class="slider">
+                        "Push"
+                        <input
+                            type="range"
+                            min="0.5"
+                            max=most
+                            step="0.5"
+                            prop:value=move || s.shake_push.get()
+                            on:input=move |ev| {
+                                if let Ok(newtons) = event_target_value(&ev).parse::<f64>() {
+                                    s.shake_push.set(newtons);
+                                }
+                            }
+                        />
+                        <output>{move || format!("{} N", fmt(s.shake_push.get()))}</output>
+                    </label>
+                    <ul class="legend marks"><li><i class="mark-load"></i>"Pushed to here"</li></ul>
+                </Show>
+            </div>
+        </Show>
+    }
+}
+
 /// What the colours of a loaded shape stand for, in one corner of the view, and the load's numbers with its weight in another, out of the model's way: for as long as a load test's result is shown.
 #[component]
 fn LoadScale() -> impl IntoView {
@@ -217,17 +280,8 @@ fn LoadScale() -> impl IntoView {
     };
     // The top of the scale, in the map's unit.
     let top = Memo::new(move |_| s.load.with(|tested| tested.as_ref().map_or(0.0, |tested| map.get().top(tested))));
-    let ticks = move || {
-        let top = top.get();
-        // Quarters where they are round: of two figures at most.
-        let round = |v: f64| {
-            let figure = 10_f64.powf(v.log10().floor() - 1.0);
-            ((v / figure).round() * figure - v).abs() < v * 1e-6
-        };
-        let parts = if round(top / 4.0) && round(top * 0.75) { 4 } else { 2 };
-        (0..=parts).map(|i| view! { <span style=format!("left:{}%", 100 * i / parts)>{three(top * i as f64 / parts as f64)}</span> }).collect_view()
-    };
-    let ramp = format!("background:linear-gradient(to right,{})", RAMP.map(|[r, g, b]| format!("rgb({r} {g} {b})")).join(","));
+    let ticks = move || ticks(top.get());
+    let ramp = ramp();
     // One of the load's numbers, as it is under the weight shown.
     let number = move |read: fn(&LoadResult) -> f64, unit: &'static str| move || s.load_now.with(|now| now.as_ref().map(|now| format!("{} {unit}", three(read(now)))));
     let held = move || s.load_now.with(|now| now.as_ref().map(|now| now.verdict()));
@@ -313,7 +367,7 @@ fn LoadScale() -> impl IntoView {
 #[component]
 fn Lighter() -> impl IntoView {
     let s = store();
-    let ramp = format!("background:linear-gradient(to right,{})", RAMP.map(|[r, g, b]| format!("rgb({r} {g} {b})")).join(","));
+    let ramp = ramp();
     view! {
         <Show when=move || s.lighter.with(Option::is_some)>
             <div class="card glass scale lighter" role="group" aria-label="Looking for a lighter shape">

@@ -10,7 +10,7 @@ use std::{
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 use yard_model::{
-    Doc, DrawingOptions, Env, Exported, Feature, Layer, LightenRequest, LoadRequest, LoadResult, Node, NodeEval, Num, OnlyAt, Op, OpResult, OpsRequest, PanelName, Preflight, Print, PrintRecord, Printers, Selection, Sender, Show, SliceChoices,
+    Doc, DrawingOptions, Env, Exported, Feature, Layer, LightenRequest, LoadRequest, LoadResult, Node, NodeEval, Num, OnlyAt, Op, OpResult, OpsRequest, PanelName, Preflight, Print, PrintRecord, Printers, Selection, Sender, ShakeRequest, ShakeResult, Show, SliceChoices,
     SlicePlan, SliceRequest, Sliced, Slicer, State, Values,
 };
 
@@ -180,10 +180,34 @@ pub struct Playing {
     pub batch: u32,
 }
 
+/// How the 3D view shows a way of swinging.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Swung {
+    /// Newtons of the push it is shown under.
+    pub push: f64,
+    /// The top of the colours' scale: mm that a place goes at that push, or percent of the furthest place where it swings steadily.
+    pub top: f64,
+    /// How many times larger than true it is shown, 0 where nothing says how far it goes; and how many times slower.
+    pub larger: f64,
+    pub slower: f64,
+}
+
+/// What the shake test found that the 3D view shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shaken {
+    /// As tested.
+    pub result: Arc<ShakeResult>,
+    /// Of its `swings`, the one the push starts most, which is watched pushed and let go, and the one watched now: another swings steadily.
+    pub main: usize,
+    pub way: usize,
+    pub seen: Swung,
+}
+
 /// What the agent ran that the Simulate tab shows as if the user had.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ran {
     Tested(Box<(LoadRequest, LoadResult)>),
+    Shaken(Box<(ShakeRequest, ShakeResult)>),
     /// A search for a lighter part, and its `LightenState::id`.
     Lightening(Box<LightenRequest>, String),
 }
@@ -285,6 +309,10 @@ pub struct Store {
     pub load_now: Memo<Option<Arc<LoadResult>>>,
     /// What the colours of a loaded shape stand for; stays from test to test.
     pub load_map: RwSignal<engine::Map>,
+    /// What the shake test found that the 3D view shows.
+    pub shake: RwSignal<Option<Shaken>>,
+    /// The push of the shake test in newtons: what the next test asks for, and what a result is shown under.
+    pub shake_push: RwSignal<f64>,
     /// The search for a lighter shape that is under way.
     pub lighter: RwSignal<Option<Search>>,
     /// A test of the user's own is running.
@@ -440,6 +468,8 @@ impl Store {
             load_kg,
             load_now,
             load_map: RwSignal::new(engine::Map::default()),
+            shake: RwSignal::new(None),
+            shake_push: RwSignal::new(2.0),
             lighter: RwSignal::new(None),
             test_busy: RwSignal::new(false),
             building: RwSignal::new(None),
@@ -551,6 +581,7 @@ impl Store {
         self.playing.set(false);
         self.stop_lighter();
         self.load.set(None);
+        self.shake.set(None);
     }
 
     /// Stops looking for a lighter shape, if one is looked for: the server is told, and the 3D view shows the load test it began from again.

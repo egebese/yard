@@ -13,12 +13,12 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use wasm_bindgen::{JsCast, prelude::Closure};
 use web_sys::{Element, KeyboardEvent};
-use yard_model::{Doc, LightenRequest, LoadRequest, LoadResult, State, Verdict};
+use yard_model::{Doc, LightenRequest, LoadRequest, LoadResult, ShakeRequest, ShakeResult, State, Verdict};
 
 use crate::{
     engine, icons,
     store::{Mode, Playing, Ran, Side, Taken, fmt, store},
-    testing::rating,
+    testing::{rating, swinging},
     widgets::icon,
 };
 
@@ -97,6 +97,7 @@ enum Heard<'a> {
     Doing(String),
     Done,
     Tested(Box<(LoadRequest, LoadResult)>),
+    Shaken(Box<(ShakeRequest, ShakeResult)>),
     Lightening(Box<LightenRequest>, String),
 }
 
@@ -152,6 +153,7 @@ pub fn watch(text: &str) -> serde_json::Result<()> {
             };
             ran(words, Ran::Tested(test));
         }
+        Heard::Shaken(test) => ran(format!("Shaken: {}", swinging(test.1.sway, test.1.still)), Ran::Shaken(test)),
         Heard::Lightening(request, id) => ran("Looking for a lighter shape".to_owned(), Ran::Lightening(request, id)),
     }
     Ok(())

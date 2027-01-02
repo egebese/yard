@@ -1,4 +1,4 @@
-//! The tests of the Simulate tab: a load that bends things, how firmly they stand, and letting them fall.
+//! The tests of the Simulate tab: a load that bends things, a push that sets them swinging, how firmly they stand, and letting them fall.
 //! Each runs on the server and shows what it found in the 3D view; nothing changes in the document.
 
 use std::{sync::Arc, time::Duration};
@@ -6,23 +6,25 @@ use std::{sync::Arc, time::Duration};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::json;
 use yard_model::{
-    Break, Contact, Ended, FallRequest, FallResult, Frames, Lasts, LightenRequest, LightenState, Lightened, LoadField, LoadRequest, LoadResult, MATERIALS, MotionKind, Num, OnlyAt, Op, Pick, Purpose, Push, SliceChoices, Stakes, TipRequest, TipResult, Try,
-    Verdict,
+    Break, Contact, Ended, FallRequest, FallResult, Frames, Lasts, LightenRequest, LightenState, Lightened, LoadField, LoadRequest, LoadResult, MATERIALS, MotionKind, Num, OnlyAt, Op, Pick, Purpose, Push, ShakeRequest, ShakeResult, SliceChoices, Stakes,
+    TipRequest, TipResult, Try, Verdict,
 };
 
 use crate::{
     engine, icons, net,
     slice::{PURPOSES, infill_words, listed, walls_words},
-    store::{Mode, Ran, Search, Store, ToastKind, fmt, store},
+    store::{Mode, Ran, Search, Shaken, Store, ToastKind, fmt, store},
     widgets::{Choice, Key, NumField, Segmented, Switch, icon},
 };
 
 // Lucide, as in `icons.rs`.
 const FEATHER: &str = r#"<path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/><path d="M16 8 2 22"/><path d="M17.5 15H9"/>"#;
+const ACTIVITY: &str = r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>"#;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Test {
     Load,
+    Shake,
     Tip,
     Fall,
 }
@@ -32,6 +34,8 @@ enum Test {
 enum Outcome {
     /// What it was asked. What it found is in the store, for the 3D view to show too.
     Load(Box<LoadRequest>),
+    /// The same for a shake.
+    Shake(Box<ShakeRequest>),
     Tip(TipResult),
     Fall(FallResult),
 }
@@ -39,6 +43,7 @@ enum Outcome {
 /// What a test asks the server.
 enum Ask {
     Load(LoadRequest),
+    Shake(ShakeRequest),
     Tip(TipRequest),
     Fall(FallRequest),
 }
@@ -60,8 +65,20 @@ struct Lighter {
 /// The server's answer, with what the 3D view needs of it.
 enum Found {
     Load(Box<(LoadResult, LoadField, LoadRequest)>),
+    /// With the shapes of the ways it swings, in their order.
+    Shake(Box<(ShakeResult, Vec<LoadField>, ShakeRequest)>),
     Tip(TipResult),
     Fall(FallResult, Frames),
+}
+
+/// The shapes of the ways a shaken thing swings, in their order.
+async fn shapes(result: &ShakeResult) -> Result<Vec<LoadField>, String> {
+    let mut out = Vec::with_capacity(result.swings.len());
+    for swing in &result.swings {
+        let bytes = net::get_bytes(&format!("/api/test/shake/{}", net::encode(&swing.id))).await?;
+        out.push(LoadField::decode(&bytes).ok_or("The swinging shape could not be read")?);
+    }
+    Ok(out)
 }
 
 impl Ask {
@@ -71,6 +88,11 @@ impl Ask {
                 let result: LoadResult = net::post("/api/test/load", &request).await?;
                 let bytes = net::get_bytes(&format!("/api/test/load/{}", net::encode(&result.id))).await?;
                 Found::Load(Box::new((result, LoadField::decode(&bytes).ok_or("The loaded shape could not be read")?, request)))
+            }
+            Ask::Shake(request) => {
+                let result: ShakeResult = net::post("/api/test/shake", &request).await?;
+                let shapes = shapes(&result).await?;
+                Found::Shake(Box::new((result, shapes, request)))
             }
             Ask::Tip(request) => Found::Tip(net::post("/api/test/tip", &request).await?),
             Ask::Fall(request) => {
@@ -133,6 +155,29 @@ pub fn rating(v: f64, asked: f64) -> String {
 /// The plastic in a part: whole grams, and tenths of them under 10 g.
 pub fn grams(v: f64) -> String {
     format!("{} g", if v < 10.0 { tenth(v) } else { fmt(v.round()) })
+}
+
+/// What a push does, in the words of the panel and of the agent's note: how far it swings and how soon it is still.
+pub fn swinging(sway: f64, still: [f64; 2]) -> String {
+    let [soonest, latest] = still.map(|seconds| if seconds < 0.01 { "under 0.01".to_owned() } else { about(seconds) });
+    format!("swings {}, still after {}", swung(sway), if soonest == latest { format!("{soonest} s") } else { format!("{soonest} to {latest} s") })
+}
+
+/// How far something swings, in mm.
+fn swung(mm: f64) -> String {
+    if mm < 0.005 { "under 0.01 mm".to_owned() } else { format!("{} mm", about(mm)) }
+}
+
+/// The way something swings to and fro, by the axis it goes along most; `way` has length 1.
+fn to_and_fro(way: [f64; 3]) -> String {
+    let axis = (0..3).max_by(|a, b| way[*a].abs().total_cmp(&way[*b].abs())).unwrap_or(2);
+    format!("{}{}", if way[axis].abs() < 0.9 { "mostly " } else { "" }, ["side to side", "front to back", "up and down"][axis])
+}
+
+/// A push, by what weighs as much.
+fn as_heavy(newtons: f64) -> String {
+    let grams = newtons / 9.81 * 1000.0;
+    if grams < 1000.0 { format!("{} g", about(grams)) } else { format!("{} kg", about(grams / 1000.0)) }
 }
 
 /// What the server says of a search, as a sentence of the panel's own.
@@ -275,6 +320,18 @@ pub fn Tests() -> impl IntoView {
             auto.set(by);
         }
     });
+    // The shake: what it carries, how far above where that stands its middle is, and the push. Where it stands and what is held are the load's.
+    let (carries, above, push) = (RwSignal::new(0.0), RwSignal::new(0.0), s.shake_push);
+    // Another push is shown at once: how far it swings grows with it.
+    Effect::new(move |_| {
+        let newtons = push.get();
+        if newtons > 0.0
+            && s.shake.with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.seen.push != newtons))
+            && let Some(seen) = engine::with(|e| e.sim_push(newtons)).flatten()
+        {
+            s.shake.update(|shown| shown.iter_mut().for_each(|shown| shown.seen = seen));
+        }
+    });
     // Tipping: a weight put on it.
     let extra = RwSignal::new(0.0);
     // The fall: how it starts, the shove it gets and how long it is watched.
@@ -302,12 +359,13 @@ pub fn Tests() -> impl IntoView {
         outcome.set(None);
         error.set(None);
         s.load.set(None);
+        s.shake.set(None);
         s.playing.set(false);
         engine::with(|e| e.sim_clear());
     };
     // Whether the test as it is set takes a point of the model, for its weight or its push.
     let pointed = Memo::new(move |_| match test.get() {
-        Test::Load => on_point.get(),
+        Test::Load | Test::Shake => on_point.get(),
         Test::Tip => extra.get() > 0.0,
         Test::Fall => shove.get() > 0.0,
     });
@@ -322,8 +380,12 @@ pub fn Tests() -> impl IntoView {
     let missing = move || {
         if test.get() == Test::Load && kg.get() <= 0.0 {
             Some("Say how heavy it is first.")
+        } else if test.get() == Test::Shake && push.get() <= 0.0 {
+            Some("Say how hard it is pushed first.")
         } else {
-            (pointed.get() && test.get() != Test::Fall && s.placed.with(Option::is_none)).then_some("Say where the weight goes first.")
+            // With nothing on it, the point is where it is pushed.
+            let what = if test.get() == Test::Shake && carries.get() <= 0.0 { "Say where it is pushed first." } else { "Say where the weight goes first." };
+            (pointed.get() && test.get() != Test::Fall && s.placed.with(Option::is_none)).then_some(what)
         }
     };
     // What a load test found goes to the 3D view and to the store, where the view's cards and this panel read it.
@@ -335,9 +397,18 @@ pub fn Tests() -> impl IntoView {
         s.load.set(Some(Arc::new(result)));
         outcome.set(Some(Outcome::Load(Box::new(request))));
     };
+    // The same for a shake: the view plays the push and the letting go.
+    let show_shake = move |result: ShakeResult, shapes: Vec<LoadField>, request: ShakeRequest| {
+        // The way the push starts most is the one its numbers are of.
+        let main = (0..result.swings.len()).max_by(|a, b| result.swings[*a].share.total_cmp(&result.swings[*b].share)).unwrap_or(0);
+        let seen = engine::with(|e| e.sim_shake(shapes, &result, &request, main)).unwrap_or_default();
+        exaggerate.set(true);
+        s.shake.set(Some(Shaken { result: Arc::new(result), main, way: main, seen }));
+        outcome.set(Some(Outcome::Shake(Box::new(request))));
+    };
     let run = move || {
         let Some(path) = s.peek(|st| st.path.clone()) else { return };
-        if busy.get_untracked() || (test.get_untracked() == Test::Load && kg.get_untracked() <= 0.0) {
+        if busy.get_untracked() || (test.get_untracked() == Test::Load && kg.get_untracked() <= 0.0) || (test.get_untracked() == Test::Shake && push.get_untracked() <= 0.0) {
             return;
         }
         let (ids, values, at, which) = (s.sel.get_untracked(), s.pose.get_untracked(), s.placed.get_untracked(), test.get_untracked());
@@ -356,6 +427,13 @@ pub fn Tests() -> impl IntoView {
                 print: SliceChoices { purpose: purpose.get_untracked(), ..s.slice_choices.get_untracked() },
                 compare: true,
             }),
+            Test::Shake => {
+                let (kg, at, up) = (carries.get_untracked(), at.filter(|_| on_point.get_untracked()), above.get_untracked());
+                // Its middle is told only where it is not the point it stands on.
+                let centre = at.filter(|_| kg > 0.0 && up != 0.0).map(|[x, y, z]| [x, y, z + up]);
+                let print = SliceChoices { purpose: purpose.get_untracked(), ..s.slice_choices.get_untracked() };
+                Ask::Shake(ShakeRequest { ids, kg, at, foot: foot.get_untracked(), centre, hold: Pick::Named(hold.get_untracked()), push: push.get_untracked(), print })
+            }
             Test::Tip => Ask::Tip(TipRequest { ids, values, kg: extra.get_untracked(), at: at.filter(|_| extra.get_untracked() > 0.0) }),
             Test::Fall => {
                 let push = Some(shove.get_untracked()).filter(|n| *n > 0.0).map(|newtons| Push { newtons, toward: way(&shove_to.get_untracked()), at, seconds: 0.5 });
@@ -374,6 +452,10 @@ pub fn Tests() -> impl IntoView {
                 Ok(Found::Load(load)) => {
                     let (result, field, request) = *load;
                     show_load(result, field, request);
+                }
+                Ok(Found::Shake(shake)) => {
+                    let (result, shapes, request) = *shake;
+                    show_shake(result, shapes, request);
                 }
                 Ok(Found::Tip(result)) => {
                     engine::with(|e| e.sim_tip(result.clone()));
@@ -516,45 +598,75 @@ pub fn Tests() -> impl IntoView {
     Effect::new(move |_| {
         let Some(ran) = s.ran.get() else { return };
         s.ran.set(None);
-        if test.get_untracked() != Test::Load {
-            test.set(Test::Load);
+        let which = if matches!(ran, Ran::Shaken(_)) { Test::Shake } else { Test::Load };
+        if test.get_untracked() != which {
+            test.set(which);
         }
         clear();
+        let mine = shown_for.get_untracked() + 1;
+        shown_for.set(mine);
+        // What it stands on and is held by, which both tests ask. What the form has no word for stays as it was there; the result is told from the request itself.
+        let stands = move |at: Option<[f64; 3]>, wide: f64, held: &Pick| {
+            on_point.set(at.is_some());
+            s.placed.set(at);
+            foot.set(wide);
+            if let Pick::Named(name) = held
+                && HOLDS.iter().any(|h| h.0 == name)
+            {
+                hold.set(name.clone());
+            }
+        };
+        // The objects it named are the selection.
+        let chosen = move |ids: &[String]| {
+            let ids: Vec<String> = s.peek(|st| ids.iter().filter(|id| st.doc.node(id).is_some()).cloned().collect()).unwrap_or_default();
+            match ids.first() {
+                Some(first) => {
+                    s.select_in_tree(first, false);
+                    s.select(ids.clone());
+                }
+                None => s.select(vec![]),
+            }
+            ids
+        };
         let (load, id) = match ran {
             Ran::Tested(tested) => (tested.0, Err(tested.1)),
             Ran::Lightening(request, id) => {
                 outline.set(request.outline);
                 (request.load, Ok(id))
             }
+            Ran::Shaken(shaken) => {
+                let (asked, result) = *shaken;
+                carries.set(asked.kg);
+                stands(asked.at, asked.foot, &asked.hold);
+                above.set(asked.at.zip(asked.centre).map_or(0.0, |(at, centre)| centre[2] - at[2]));
+                push.set(asked.push);
+                purpose.set(asked.print.purpose);
+                chosen(&asked.ids);
+                busy.set(true);
+                return spawn_local(async move {
+                    let shapes = shapes(&result).await;
+                    // The tab was left meanwhile, or the agent ran another test, which counts.
+                    if busy.try_set(false).is_some() || shown_for.get_untracked() != mine {
+                        return;
+                    }
+                    match shapes {
+                        Ok(shapes) => show_shake(result, shapes, asked),
+                        Err(e) => error.set(Some(e)),
+                    }
+                });
+            }
         };
         kg.set(load.kg);
-        on_point.set(load.at.is_some());
-        s.placed.set(load.at);
-        foot.set(load.foot);
-        // What the form has no word for stays as it was there; the result is told from the request itself.
+        stands(load.at, load.foot, &load.hold);
         if let Some(way) = WAYS.iter().find(|w| w.2 == load.toward) {
             toward.set(way.0.to_owned());
-        }
-        if let Pick::Named(name) = &load.hold
-            && HOLDS.iter().any(|h| h.0 == name)
-        {
-            hold.set(name.clone());
         }
         lasts.set(load.lasts);
         stakes.set(load.stakes);
         purpose.set(load.print.purpose);
         warmth.set(load.warmth);
         typed.set(!PLACES.iter().any(|p| p.0 == load.warmth));
-        let ids: Vec<String> = s.peek(|st| load.ids.iter().filter(|id| st.doc.node(id).is_some()).cloned().collect()).unwrap_or_default();
-        match ids.first() {
-            Some(first) => {
-                s.select_in_tree(first, false);
-                s.select(ids.clone());
-            }
-            None => s.select(vec![]),
-        }
-        let mine = shown_for.get_untracked() + 1;
-        shown_for.set(mine);
+        let ids = chosen(&load.ids);
         match id {
             Ok(id) => {
                 // Its shapes stand where the part is: the object at the top that it names, or the only one there is.
@@ -653,6 +765,7 @@ pub fn Tests() -> impl IntoView {
     };
     let directions = move || WAYS.iter().map(|w| (w.0.to_owned(), w.1.to_owned())).collect::<Vec<_>>();
     let holds = move || HOLDS.iter().map(|h| (h.0.to_owned(), h.1.to_owned())).collect::<Vec<_>>();
+    let laden = move || carries.get() > 0.0;
     let weighted = move || extra.get() > 0.0;
     let pushed = move || shove.get() > 0.0;
     // A filament chosen for the slice is what the parts are tested as: a material chosen here leaves that to Yard again.
@@ -667,9 +780,47 @@ pub fn Tests() -> impl IntoView {
         s.slice_choices.with(|c| (listed(&[walls_words(c.walls.unwrap_or(walls)), infill_words(c.infill.unwrap_or(infill))]), c.walls.is_some() || c.infill.is_some()))
     };
     let purpose_name = move || PURPOSES.iter().find(|p| p.0 == purpose.get()).map_or("", |p| p.1);
+    // What it is printed for, with the walls and infill that makes: the Print tab's, for what is chosen here.
+    let printed_as = move || {
+        let purposes: Vec<(String, String)> = PURPOSES.iter().map(|p| (p.1.to_owned(), p.1.to_owned())).collect();
+        view! {
+            <div class="row">
+                <span class="row-l">"Printed as"</span>
+                <Choice
+                    title="What it is printed for"
+                    options=purposes
+                    value=Signal::derive(move || purpose_name().to_owned())
+                    on_change=move |to: String| {
+                        if let Some(p) = PURPOSES.iter().find(|p| p.1 == to) {
+                            purpose.set(p.0);
+                            // Walls and infill are what a purpose is: it chooses them anew.
+                            if inside().1 {
+                                s.slice_choices.update(|c| (c.walls, c.infill) = (None, None));
+                            }
+                        }
+                    }
+                />
+            </div>
+            <p class="pane-note under">
+                {move || inside().0}
+                {move || inside().1.then(|| view! { ", as set. "<button type="button" class="link" data-tip="Let the purpose decide again" on:click=move |_| s.slice_choices.update(|c| (c.walls, c.infill) = (None, None))>"Auto"</button> })}
+            </p>
+        }
+    };
+    // What is held still, for a load and for a shake.
+    let held_at = move || {
+        view! {
+            <div class="row">
+                <span class="row-l">"Held at"</span>
+                <Choice title="What is held still" options=holds() value=hold on_change=move |v: String| hold.set(v) />
+            </div>
+            <Show when=move || hold.with(|h| h == "screws")>
+                <p class="pane-note under">"Clamped at its screw holes, leaning on the wall behind."</p>
+            </Show>
+        }
+    };
     let use_form = move || {
         let places: Vec<(String, String)> = PLACES.iter().map(|p| (fmt(p.0), p.1.to_owned())).chain([("other".to_owned(), "Other".to_owned())]).collect();
-        let purposes: Vec<(String, String)> = PURPOSES.iter().map(|p| (p.1.to_owned(), p.1.to_owned())).collect();
         view! {
             <button type="button" class="more" aria-expanded=move || using.get().to_string() on:click=move |_| using.update(|open| *open = !*open)>
                 <span class="twist" class:open=move || using.get()>{icon(icons::CHEVRON_RIGHT)}</span>
@@ -696,27 +847,7 @@ pub fn Tests() -> impl IntoView {
                         {move || typed.get().then(|| amount("", "The warmest it gets", "°C", warmth, [-60.0, 200.0], 5.0))}
                     </div>
                     {named("If it breaks", &STAKES, stakes)}
-                    <div class="row">
-                        <span class="row-l">"Printed as"</span>
-                        <Choice
-                            title="What it is printed for"
-                            options=purposes.clone()
-                            value=Signal::derive(move || purpose_name().to_owned())
-                            on_change=move |to: String| {
-                                if let Some(p) = PURPOSES.iter().find(|p| p.1 == to) {
-                                    purpose.set(p.0);
-                                    // Walls and infill are what a purpose is: it chooses them anew.
-                                    if inside().1 {
-                                        s.slice_choices.update(|c| (c.walls, c.infill) = (None, None));
-                                    }
-                                }
-                            }
-                        />
-                    </div>
-                    <p class="pane-note under">
-                        {move || inside().0}
-                        {move || inside().1.then(|| view! { ", as set. "<button type="button" class="link" data-tip="Let the purpose decide again" on:click=move |_| s.slice_choices.update(|c| (c.walls, c.infill) = (None, None))>"Auto"</button> })}
-                    </p>
+                    {printed_as()}
                 </div>
             </Show>
         }
@@ -736,14 +867,40 @@ pub fn Tests() -> impl IntoView {
                 {spot(s, "Click in the view")}
                 <Amount label="Foot width" unit="mm" value=foot min=1.0 />
             </Show>
-            <div class="row">
-                <span class="row-l">"Held at"</span>
-                <Choice title="What is held still" options=holds() value=hold on_change=move |v: String| hold.set(v) />
-            </div>
-            <Show when=move || hold.with(|h| h == "screws")>
-                <p class="pane-note under">"Clamped at its screw holes, leaning on the wall behind."</p>
-            </Show>
+            {held_at()}
             {use_form()}
+        }
+        .into_any(),
+        Test::Shake => view! {
+            <Amount label="Carries" unit="kg" value=carries step=0.1 />
+            <p class="pane-note under">{move || if laden() { "What stands or hangs on it while it swings." } else { "Nothing but itself. Put in what it will hold: a camera, a screen, books." }}</p>
+            // With nothing on it, the point is where it is pushed.
+            <div class="row">
+                <span class="row-l">{move || if laden() { "It stands" } else { "Pushed" }}</span>
+                {move || {
+                    let names = if laden() { ["Spread out", "On a point"] } else { ["Freest end", "A point"] };
+                    view! { <Segmented label="Where that is" options=vec![(false, names[0]), (true, names[1])] value=on_point on_change=move |on: bool| on_point.set(on) /> }
+                }}
+            </div>
+            <Show when=move || on_point.get()>
+                {spot(s, "Click in the view")}
+                <div class="row">
+                    <span class="row-l">{move || if laden() { "Foot width" } else { "Hand width" }}</span>
+                    {amount("", "How wide it stands or is pushed there", "mm", foot, [1.0, f64::INFINITY], 1.0)}
+                </div>
+                <Show when=laden>
+                    <div class="row">
+                        <span class="row-l">"Its middle"</span>
+                        {amount("", "How far above that point its middle is", "mm", above, [f64::NEG_INFINITY, f64::INFINITY], 5.0)}
+                        <span class="row-more">"above that"</span>
+                    </div>
+                    <p class="pane-note under">"A camera above its mount swings further: the height is a lever for the push."</p>
+                </Show>
+            </Show>
+            {held_at()}
+            <Amount label="Push" unit="N" value=push min=0.1 step=0.5 />
+            <p class="pane-note under">{move || format!("{} {} weighs. It is pushed that hard, then let go.", if push.get() <= 2.5 { "A light touch: as hard as" } else { "As hard as" }, as_heavy(push.get()))}</p>
+            {printed_as()}
         }
         .into_any(),
         Test::Tip => view! {
@@ -1079,6 +1236,109 @@ pub fn Tests() -> impl IntoView {
                 }
                 .into_any()
             }
+            Outcome::Shake(asked) => {
+                // The result under the push in the field: it follows the field without another test.
+                let Some(Shaken { result: r, main, way, seen }) = s.shake.get() else { return ().into_any() };
+                let made_of = r.rev;
+                let sway = r.sway * seen.push / r.push;
+                let touch = if seen.push <= 2.5 { ", a light touch," } else { "" };
+                // It is pushed where its load is, or where it gives most.
+                let (place, carried) = match (asked.at, r.kg > 0.0) {
+                    (Some(at), true) => {
+                        let up = asked.centre.map_or(0.0, |centre| centre[2] - at[2]);
+                        let middle = match up {
+                            up if up > 0.0 => format!("Its middle {} mm above where it stands.", fmt(up.round())),
+                            up if up < 0.0 => format!("Its middle {} mm below where it hangs.", fmt(-up.round())),
+                            _ => "Its middle where it stands.".to_owned(),
+                        };
+                        ("at the middle of what it carries", Some(middle))
+                    }
+                    (None, true) => ("where it swings furthest", Some("Spread over everything that looks up.".to_owned())),
+                    (Some(_), false) => ("at the point you chose", None),
+                    (None, false) => ("where it swings furthest", None),
+                };
+                let mut facts: Vec<(&str, String, Option<String>)> = Vec::new();
+                facts.push(("Pushed", format!("{} N, {}", fmt(seen.push), to_and_fro(r.toward)), Some(format!("As hard as {} weighs, {place}, the way it gives most.", as_heavy(seen.push)))));
+                facts.push(("Carries", if r.kg > 0.0 { format!("{} kg", fmt(r.kg)) } else { "nothing".to_owned() }, carried));
+                facts.push(("Itself", if r.own < 1.0 { grams(r.own * 1000.0) } else { format!("{} kg", about(r.own)) }, None));
+                if let Some(p) = r.printing {
+                    facts.push(("Printed with", listed(&[walls_words(p.walls), infill_words(p.infill)]), Some(format!("{} mm of solid plastic at its sides.", fmt((p.side * 100.0).round() / 100.0)))));
+                }
+                let notes = r.notes.iter().cloned().map(|words| view! { <p class="caution" role="status">{icon(icons::TRIANGLE_ALERT)}<span>{words}</span></p> }).collect_view();
+                let show = move |seen: Option<crate::store::Swung>, to: usize| {
+                    if let Some(seen) = seen {
+                        s.shake.update(|shown| shown.iter_mut().for_each(|shown| (shown.way, shown.seen) = (to, seen)));
+                    }
+                };
+                let bend = move |on: bool| {
+                    exaggerate.set(on);
+                    show(engine::with(|e| e.sim_larger(on)).flatten(), way);
+                };
+                // The ways it swings by itself, slowest first: each can be watched.
+                let ways = (r.swings.len() > 1).then(|| {
+                    let rows = r
+                        .swings
+                        .iter()
+                        .enumerate()
+                        .map(|(i, swing)| {
+                            let percent = format!("{} %", (swing.share * 100.0).round());
+                            let does = match swing.share {
+                                _ if i == main => format!("What the push starts most: {percent} of it."),
+                                share if share < 0.005 => "The push hardly starts it.".to_owned(),
+                                _ => format!("{percent} of what the push does."),
+                            };
+                            view! {
+                                <li class="issue">
+                                    <button type="button" class="issue-go" aria-pressed=(i == way).to_string() on:click=move |_| show(engine::with(|e| e.sim_way(i)).flatten(), i)>
+                                        <span class="issue-ic">{icon(if i == way { icons::EYE } else { ACTIVITY })}</span>
+                                        <span class="issue-text"><strong>{format!("{} times a second, {}", about(swing.hz), to_and_fro(swing.way))}</strong>{does}</span>
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view();
+                    view! {
+                        <p class="pane-note">"The ways it swings by itself. Whatever shakes it at one of these paces makes it swing far. Pick one to watch it."</p>
+                        <ul class="issues">{rows}</ul>
+                    }
+                });
+                let slower = if seen.slower > 1.05 { format!("{} times slower", about(seen.slower)) } else { "at its own pace".to_owned() };
+                // The push says how far it swings. How far another way goes depends on what shakes it: that one is only shown.
+                let pushed = way == main;
+                let shown = if !pushed {
+                    format!("Shown {slower}, swinging steadily as when something shakes it at that pace. How far it goes then depends on how hard it is shaken.")
+                } else if seen.larger > 1.0 {
+                    format!("The swing is shown {} times larger than it is and {slower}. It dies down as it does at the soonest.", fmt(seen.larger))
+                } else {
+                    format!("The swing is shown as large as it is and {slower}. It dies down as it does at the soonest.")
+                };
+                view! {
+                    <div class="sliced" class:stale=move || rev.get() != Some(made_of)>
+                        {move || aged(made_of)}
+                        <p class="verdict">{icon(ACTIVITY)}<span>{format!("It {}", swinging(sway, r.still))}<small>{format!("Pushed with {} N{touch} and let go. It swings {} times a second.", fmt(seen.push), about(r.hz))}</small></span></p>
+                        {notes}
+                        <dl class="facts">{facts.into_iter().map(|(what, value, more)| view! { <dt>{what}</dt><dd data-tip=more>{value}</dd> }).collect_view()}</dl>
+                        {ways}
+                        <div class="row">
+                            <span class="row-l">{if pushed { "Exaggerate" } else { "Watch" }}</span>
+                            {pushed.then(|| view! { <Segmented label="Exaggerate" options=vec![(false, "Off"), (true, "Auto")] value=exaggerate on_change=bend /> })}
+                            {move || {
+                                let on = s.playing.get();
+                                let label = match (on, pushed) {
+                                    (true, _) => "Hold it still",
+                                    (_, true) => "Push it and let go again",
+                                    _ => "Let it swing",
+                                };
+                                view! { <Key icon=if on { icons::PAUSE } else { icons::PLAY } label on_click=move |_| { engine::with(|e| e.sim_play(!on)); } /> }
+                            }}
+                        </div>
+                        <p class="pane-note">{shown}</p>
+                        <button type="button" class="btn small block" on:click=move |_| clear()>{icon(icons::SHAPE_BOX)}"Back to the model"</button>
+                        <p class="pane-note">"Real prints swing up to a quarter slower than worked out, and then up to 1.8 times as far. A wall or desk that gives adds to it."</p>
+                    </div>
+                }
+                .into_any()
+            }
             Outcome::Tip(r) => {
                 let stands = r.margin >= 0.0;
                 view! {
@@ -1189,7 +1449,7 @@ pub fn Tests() -> impl IntoView {
     view! {
         <section class="group">
             <div class="row">
-                <Segmented label="Test" options=vec![(Test::Load, "Load"), (Test::Tip, "Tip"), (Test::Fall, "Fall")] value=test on_change=move |to: Test| {
+                <Segmented label="Test" options=vec![(Test::Load, "Load"), (Test::Shake, "Shake"), (Test::Tip, "Tip"), (Test::Fall, "Fall")] value=test on_change=move |to: Test| {
                     if test.get_untracked() != to {
                         test.set(to);
                         clear();
@@ -1203,6 +1463,7 @@ pub fn Tests() -> impl IntoView {
                 {move || match (busy.get(), test.get()) {
                     (true, _) => view! { <span class="spin">{icon(icons::LOADER_CIRCLE)}</span>"Testing…" }.into_any(),
                     (_, Test::Load) => view! { {icon(icons::ARROW_DOWN_TO_LINE)}"Test the load" }.into_any(),
+                    (_, Test::Shake) => view! { {icon(ACTIVITY)}"Test how it swings" }.into_any(),
                     (_, Test::Tip) => view! { {icon(icons::ROTATE_3D)}"Test tipping" }.into_any(),
                     (_, Test::Fall) => view! { {icon(icons::PLAY)}"Let go" }.into_any(),
                 }}

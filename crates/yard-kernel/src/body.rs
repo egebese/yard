@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cadrum::{Boolean, Edge, Mesh, Solid, Tessellation};
+use cadrum::{Boolean, Edge, Mesh, Solid, SurfaceKind, Tessellation};
 use glam::{DMat4, DVec3, Vec3};
 use manifold3d::{Manifold, MeshGL64};
 use yard_model::{GroupOp, MeshData};
@@ -220,6 +220,12 @@ pub fn features<'a>(solid: &'a Solid, tess: Tessellation) -> Vec<Feature<'a>> {
             }
         }
     }
+    // Finding the nearest point of a face looks at all its edges. A flat one points the same way everywhere, so once is enough: else a plate full of holes takes minutes.
+    let mut flat: HashMap<u64, Option<DVec3>> = HashMap::new();
+    let mut normal = |f: &cadrum::Face, p: DVec3| {
+        let known = flat.entry(f.id()).or_insert_with(|| matches!(f.surface()?.kind, SurfaceKind::Plane).then(|| f.project(p).1));
+        known.unwrap_or_else(|| f.project(p).1)
+    };
     solid
         .iter_edge()
         .filter_map(|edge| {
@@ -227,7 +233,7 @@ pub fn features<'a>(solid: &'a Solid, tess: Tessellation) -> Vec<Feature<'a>> {
             let [a, b, ..] = around[..] else { return None };
             let points = edge.approximation_segments(tess);
             let mid = midpoint(&points)?;
-            let (na, nb) = (a.project(mid).1, b.project(mid).1);
+            let (na, nb) = (normal(a, mid), normal(b, mid));
             (na.dot(nb) < 0.995).then_some(Feature { edge, points })
         })
         .collect()

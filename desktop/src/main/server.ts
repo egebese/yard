@@ -46,7 +46,7 @@ export class Server {
   /** Which server answers; `null` when none does. */
   private async version(): Promise<Version | null> {
     const get = (path: string) => fetch(this.url + path, { signal: AbortSignal.timeout(5000), redirect: "error" });
-    const deadline = Date.now() + 5000;
+    const asked = Date.now();
     let response: Response;
     while (true) {
       try {
@@ -55,8 +55,10 @@ export class Server {
       } catch (error) {
         const code = ((error as Error).cause as NodeJS.ErrnoException)?.code;
         if (code === "ECONNREFUSED") return null;
+        // One that opens a big project takes the call and answers once that is done.
+        const opening = (error as Error).name === "TimeoutError";
         // A server that is going down, like that of the app this one replaces, drops connections before it refuses them.
-        if (!code || Date.now() > deadline) throw error;
+        if (!code && !opening || Date.now() - asked > (opening ? 120000 : 5000)) throw error;
         await delay(100);
       }
     }

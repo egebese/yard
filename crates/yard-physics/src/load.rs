@@ -18,9 +18,9 @@ use crate::plastic::{Inside, REACH, Stuff, Used};
 use crate::{G, bail, bounds, chosen};
 
 /// Boxes the parts are cut into: enough for a few per cent, few enough for a second or two.
-const BOXES: f64 = 22_000.0;
+pub const BOXES: f64 = 22_000.0;
 /// For comparing, and for seeing whether finer boxes change the answer.
-const FEWER: f64 = 7_000.0;
+pub const FEWER: f64 = 7_000.0;
 /// Holes up to this wide take screws.
 const WIDEST_SCREW: f64 = 12.0;
 /// Boxes this many times bigger than would do for a single block say nothing about it any more.
@@ -55,13 +55,13 @@ pub struct Model {
     id: usize,
     pub step: f64,
     pub grid: Grid,
-    stuffs: Vec<Stuff>,
+    pub stuffs: Vec<Stuff>,
     elements: HashMap<Kind, Element>,
     pub reached: Vec<bool>,
-    corners: Vec<[usize; 8]>,
-    nodes: Vec<[usize; 3]>,
+    pub corners: Vec<[usize; 8]>,
+    pub nodes: Vec<[usize; 3]>,
     /// Where each node's three unknowns start; `None` where it is held.
-    unknown: Vec<Option<usize>>,
+    pub unknown: Vec<Option<usize>>,
     pub held: Vec<DVec3>,
     /// Nodes whose stress means something: not next to a held one.
     judged: Vec<bool>,
@@ -95,18 +95,30 @@ pub struct Bent {
     /// The places at the wall, and whether they lean on it.
     pub leans: Vec<(DVec3, bool)>,
     /// The solved equations of just that, for more loads on them.
-    solver: Option<Arc<Solver>>,
+    pub solver: Option<Arc<Solver>>,
 }
 
 /// Equations solved for whatever leans on the wall. Finding it is most of the work of a test.
-struct Solver {
+pub struct Solver {
     /// The model it is of.
     model: usize,
     leans: Vec<bool>,
-    factor: Llt<usize, f64>,
+    pub factor: Llt<usize, f64>,
+}
+
+/// What Lanczos' method finds of what some forces do to a model: a small matrix with numbers only on its diagonal and `beside` it, and the moves it is about.
+pub struct Lanczos {
+    pub diagonal: Vec<f64>,
+    pub beside: Vec<f64>,
+    pub moves: Vec<Col<f64>>,
 }
 
 impl Bent {
+    /// Share of its strength and MPa at a node of a part.
+    pub fn strain(&self, node: usize, piece: usize) -> Option<[f64; 2]> {
+        Some([self.used.get(&(node, piece))?.0[0], self.stress[&(node, piece)]])
+    }
+
     fn leaning(&self, p: DVec3) -> bool {
         self.leans.iter().min_by(|a, b| a.0.distance_squared(p).total_cmp(&b.0.distance_squared(p))).is_none_or(|l| l.1)
     }
@@ -125,7 +137,7 @@ fn fresh() -> usize {
     LAST.fetch_add(1, Ordering::Relaxed)
 }
 
-fn failed() -> yard_kernel::Error {
+pub fn failed() -> yard_kernel::Error {
     yard_kernel::Error("the parts can't be worked out: something in them is hardly connected".into())
 }
 
@@ -171,7 +183,26 @@ pub fn screws(parts: &[&Piece], toward: DVec3) -> Vec<Bore> {
     own
 }
 
-impl Test<'_> {
+impl<'a> Test<'a> {
+    pub fn new(doc: &Doc, pieces: &'a [Piece], req: &'a LoadRequest) -> Result<Test<'a>> {
+        let toward = DVec3::from(req.toward).normalize_or_zero();
+        if !toward.is_finite() || toward == DVec3::ZERO {
+            bail!("`toward` is a direction like [0,0,-1]");
+        }
+        // Drawers and lids are loose: they only take part when asked for.
+        let parts: Vec<&Piece> = chosen(doc, pieces, &req.ids)?.into_iter().map(|i| &pieces[i]).filter(|p| !req.ids.is_empty() || doc.motion_of(&p.id).is_none()).collect();
+        let span = parts.iter().filter_map(|p| bounds(&p.solid)).fold([DVec3::INFINITY, DVec3::NEG_INFINITY], |[lo, hi], [a, b]| [lo.min(a), hi.max(b)]);
+        let volume: f64 = parts.iter().map(|p| p.solid.volume()).sum();
+        if volume.is_nan() || volume <= 0.0 {
+            bail!("nothing to test: only moving parts are left, pick them to test them");
+        }
+        Ok(Test { pieces, screws: screws(&parts, toward), parts, req, toward, span, volume })
+    }
+
+    pub fn made(&self, printing: &Printing) -> Made {
+        Made { materials: self.parts.iter().map(|p| p.material).collect(), beds: self.parts.iter().map(|p| p.bed).collect(), printing: *printing }
+    }
+
     fn grid(&self, made: &Made, boxes: f64) -> Result<(Grid, f64)> {
         let insides: Vec<Option<Inside>> = self.parts.iter().zip(&made.materials).zip(&made.beds).map(|((p, m), bed)| m.layers.and(*bed).and_then(|bed| Inside::new(&p.solid, bed, &made.printing))).collect();
         let mut step = (self.volume / boxes).cbrt();
@@ -262,7 +293,7 @@ impl Test<'_> {
         Ok((held, wall))
     }
 
-    fn model(&self, made: &Made, boxes: f64) -> Result<Model> {
+    pub fn model(&self, made: &Made, boxes: f64) -> Result<Model> {
         let (grid, step) = self.grid(made, boxes)?;
         self.model_of(made, grid, step)
     }
@@ -404,7 +435,11 @@ impl Model {
 
     /// Presses with `newtons` on the outsides of these boxes.
     pub fn press(&self, pressed: &[usize], toward: DVec3, newtons: f64, like: Option<&Bent>) -> Result<Bent> {
-        let force = self.force(pressed, toward, newtons);
+        self.settle(&self.force(pressed, toward, newtons), like)
+    }
+
+    /// Lets these forces act on it.
+    pub fn settle(&self, force: &Col<f64>, like: Option<&Bent>) -> Result<Bent> {
         // A wall pushes back but does not pull: which nodes lean on it is found by trying, from what a similar case found.
         let mut leans: Vec<bool> = self.wall.iter().map(|w| like.is_none_or(|like| like.leaning(self.grid.point(self.nodes[w.node])))).collect();
         let own = |leans: &[bool]| Ok::<_, yard_kernel::Error>(Arc::new(Solver { model: self.id, leans: leans.to_vec(), factor: self.factor(leans)? }));
@@ -412,7 +447,7 @@ impl Model {
             Some(same) => same.clone(),
             None => own(&leans)?,
         };
-        let mut solved = solver.factor.solve(&force);
+        let mut solved = solver.factor.solve(force);
         for _ in 0..8 {
             let now = self.leaning(&solved);
             let changed = now.iter().zip(&leans).filter(|(a, b)| a != b).count();
@@ -421,7 +456,7 @@ impl Model {
             }
             leans = now;
             solver = own(&leans)?;
-            solved = solver.factor.solve(&force);
+            solved = solver.factor.solve(force);
         }
         Ok(Bent { solver: Some(solver), ..self.bent(&solved, &leans)? })
     }
@@ -537,6 +572,14 @@ impl Model {
             }
             out
         };
+        let found = self.lanczos(solver, pressed, TURNS)?;
+        let most = largest(&found.diagonal, &found.beside);
+        Ok((most > 1e-9).then(|| 1.0 / most))
+    }
+
+    /// How strongly `act`, the forces that moves bring about, answers itself through the model: the strongest ways come first and closest.
+    pub fn lanczos(&self, solver: &Llt<usize, f64>, act: impl Fn(&Col<f64>) -> Col<f64>, turns: usize) -> Result<Lanczos> {
+        let free = self.matrix.ncols();
         let dot = |a: &Col<f64>, b: &Col<f64>| (0..free).map(|i| a[i] * b[i]).sum::<f64>();
         // Any uneven start will do.
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
@@ -549,7 +592,7 @@ impl Model {
         let mut way = solver.solve(&force);
         let mut known: Vec<(Col<f64>, Col<f64>)> = Vec::new();
         let (mut diagonal, mut beside) = (Vec::new(), Vec::new());
-        for turn in 0..TURNS.min(free) {
+        for turn in 0..turns.min(free) {
             let norm = dot(&way, &force).max(0.0).sqrt();
             if !norm.is_finite() {
                 return Err(failed());
@@ -561,7 +604,7 @@ impl Model {
                 beside.push(norm);
             }
             let own = (faer::Scale(1.0 / norm) * &way, faer::Scale(1.0 / norm) * &force);
-            force = pressed(&own.0);
+            force = act(&own.0);
             way = solver.solve(&force);
             diagonal.push(dot(&way, &own.1));
             known.push(own);
@@ -574,8 +617,7 @@ impl Model {
                 }
             }
         }
-        let most = largest(&diagonal, &beside);
-        Ok((most > 1e-9).then(|| 1.0 / most))
+        Ok(Lanczos { diagonal, beside, moves: known.into_iter().map(|(v, _)| v).collect() })
     }
 
     pub fn factor(&self, leans: &[bool]) -> Result<Llt<usize, f64>> {
@@ -798,19 +840,8 @@ pub fn judge(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing
     if !(-60.0..=200.0).contains(&req.warmth) {
         bail!("`warmth` is the warmest it gets, in °C");
     }
-    let toward = DVec3::from(req.toward).normalize_or_zero();
-    if !toward.is_finite() || toward == DVec3::ZERO {
-        bail!("`toward` is a direction like [0,0,-1]");
-    }
-    // Drawers and lids are loose: they only take part when asked for.
-    let parts: Vec<&Piece> = chosen(doc, pieces, &req.ids)?.into_iter().map(|i| &pieces[i]).filter(|p| !req.ids.is_empty() || doc.motion_of(&p.id).is_none()).collect();
-    let span = parts.iter().filter_map(|p| bounds(&p.solid)).fold([DVec3::INFINITY, DVec3::NEG_INFINITY], |[lo, hi], [a, b]| [lo.min(a), hi.max(b)]);
-    let volume: f64 = parts.iter().map(|p| p.solid.volume()).sum();
-    if volume.is_nan() || volume <= 0.0 {
-        bail!("nothing to load: only moving parts are left, pick them to test them");
-    }
-    let made = Made { materials: parts.iter().map(|p| p.material).collect(), beds: parts.iter().map(|p| p.bed).collect(), printing: *printing };
-    let test = Test { pieces, screws: screws(&parts, toward), parts, req, toward, span, volume };
+    let test = Test::new(doc, pieces, req)?;
+    let (toward, made) = (test.toward, test.made(printing));
     let newtons = req.kg * G;
     let bend = |made: &Made, boxes: f64, like: Option<&Bent>| -> Result<(Model, Bent)> {
         let model = test.model(made, boxes)?;
@@ -939,7 +970,7 @@ pub fn judge(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing
     // The parts that are listed come first, in that order.
     let mut order: Vec<usize> = (0..test.parts.len()).collect();
     order.sort_by_key(|i| listed.iter().position(|(p, ..)| p.id == test.parts[*i].id).unwrap_or(usize::MAX));
-    let field = surface(&test.parts, &order, model, bent, 15_000.0);
+    let field = surface(&test.parts, &order, model, &bent.shift, |n, i| bent.strain(n, i), 15_000.0);
     let result = LoadResult {
         rev: 0,
         id: String::new(),
@@ -967,8 +998,8 @@ pub fn judge(doc: &Doc, pieces: &[Piece], req: &LoadRequest, printing: &Printing
     Ok((result.with_weight(req.kg), field))
 }
 
-/// The parts' own surfaces, cut finely enough to bend, with what the nearest boxes say.
-pub fn surface(parts: &[&Piece], order: &[usize], model: &Model, bent: &Bent, points: f64) -> LoadField {
+/// The parts' own surfaces, cut finely enough to bend, with how the nearest boxes `shift` and what `of` says of a node of a part: what `LoadField::used` and `stress` are to be.
+pub fn surface(parts: &[&Piece], order: &[usize], model: &Model, shift: &[DVec3], of: impl Fn(usize, usize) -> Option<[f64; 2]>, points: f64) -> LoadField {
     let step = model.step;
     let area: f64 = parts.iter().map(|p| p.solid.surface_area()).sum();
     let length = (area / points).sqrt().max(step);
@@ -979,7 +1010,7 @@ pub fn surface(parts: &[&Piece], order: &[usize], model: &Model, bent: &Bent, po
         for (at, normal) in mesh.positions.iter().zip(&mesh.normals) {
             // A little inside, so a point on the skin finds its own box.
             let inside = DVec3::from(at.map(f64::from)) - DVec3::from(normal.map(f64::from)) * (0.2 * step);
-            let (moved, [used, stress]) = sample(model, &bent.shift, inside, |n| Some([bent.used.get(&(n, i))?.0[0], bent.stress[&(n, i)]]));
+            let (moved, [used, stress]) = sample(model, shift, inside, |n| of(n, i));
             out.moved.push(moved.as_vec3().into());
             out.used.push(used as f32);
             out.stress.push(stress as f32);

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Doc, LightenRequest, LoadRequest, LoadResult, Op, Values, View};
+use crate::{Doc, LightenRequest, LoadRequest, LoadResult, Op, ShakeRequest, ShakeResult, Values, View};
 
 /// Everything a client shows. The server pushes the whole state on every change; meshes travel separately, by hash.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -390,6 +390,8 @@ pub enum Watch {
     Done,
     /// The load test it ran.
     Tested(Box<(LoadRequest, LoadResult)>),
+    /// The test of how it swings that it ran.
+    Shaken(Box<(ShakeRequest, ShakeResult)>),
     /// The search for a lighter part that it started, and its answer once there is one: `GET /api/lighten/{id}`.
     Lightening(Box<LightenRequest>, String),
 }

@@ -476,6 +476,73 @@ impl LoadField {
     }
 }
 
+/// `POST /api/test/shake`: how something swings when it is pushed and let go. Answers `ShakeResult`. The objects are taken for firmly joined where they touch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShakeRequest {
+    pub ids: Vec<String>,
+    /// What it carries while it swings; 0: nothing but itself.
+    pub kg: f64,
+    /// Where that stands or is fixed, a world point on the surface; else it is spread over everything that looks up.
+    pub at: Option<[f64; 3]>,
+    /// How wide it stands there, in mm.
+    pub foot: f64,
+    /// The world point of its centre of gravity, as of a camera above its mount or a screen in front of its arm; else `at`.
+    pub centre: Option<[f64; 3]>,
+    /// As in `LoadRequest`.
+    pub hold: Pick,
+    /// Newtons that push it before it is let go: 2 is a light touch.
+    pub push: f64,
+    /// How the printed parts are sliced.
+    pub print: SliceChoices,
+}
+
+impl Default for ShakeRequest {
+    fn default() -> Self {
+        let LoadRequest { foot, hold, print, .. } = LoadRequest::default();
+        ShakeRequest { ids: vec![], kg: 0.0, at: None, foot, centre: None, hold, push: 2.0, print }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShakeResult {
+    pub rev: u64,
+    pub kg: f64,
+    /// What the tested parts weigh themselves, in kg.
+    pub own: f64,
+    /// How many times a second it swings after the push.
+    pub hz: f64,
+    /// The newtons of the push, and how far they move it, in mm: so far it swings at first. Both grow together.
+    pub push: f64,
+    pub sway: f64,
+    /// It is pushed the way it gives most, of length 1, at the centre of what it carries; without that, where it swings furthest.
+    pub toward: [f64; 3],
+    pub at: [f64; 3],
+    /// Seconds until a tenth of the swing is left, at the soonest and at the latest. Joints that rub still it sooner.
+    pub still: [f64; 2],
+    /// The ways it swings by itself, slowest first.
+    pub swings: Vec<Swing>,
+    /// The tested objects, in the order of the shapes' `faces`.
+    pub parts: Vec<String>,
+    /// How the printed parts were taken to be sliced; `None` when nothing is printed.
+    pub printing: Option<Printing>,
+    pub notes: Vec<String>,
+}
+
+/// One way in which something swings by itself: whatever shakes it at that pace makes it swing far.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Swing {
+    /// Its shape: `GET /api/test/shake/{id}`, `LoadField::encode` bytes. `moved` is how it swings, the furthest point 1 mm; `used` is the share of that; no `stress`.
+    pub id: String,
+    pub hz: f64,
+    /// The way its furthest point goes, of length 1.
+    pub way: [f64; 3],
+    /// The share of what the push moves that is this way of swinging.
+    pub share: f64,
+    /// As in `ShakeResult`.
+    pub still: [f64; 2],
+}
+
 /// `POST /api/test/tip`: how firmly something stands. Answers `TipResult`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

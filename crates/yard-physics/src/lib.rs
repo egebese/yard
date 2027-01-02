@@ -6,6 +6,7 @@ mod lighten;
 mod load;
 mod motion;
 mod plastic;
+mod shake;
 mod tip;
 
 use glam::{DMat4, DVec3};
@@ -17,6 +18,7 @@ pub use fall::fall;
 pub use lighten::{Tried, lighten};
 pub use load::load;
 pub use motion::simulate;
+pub use shake::shake;
 pub use tip::tip;
 
 macro_rules! bail {

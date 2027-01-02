@@ -106,6 +106,22 @@ What comes out is made into openings with smooth edges and round corners, straig
 
 It knows this weight at these places and nothing else. A part that is also leaned on, pulled sideways or touched by others needs those tests of its own, or `--outline`.
 
+## Does it swing?
+
+`yard test shake` pushes the thing where it gives most, lets go, and tells how far it swings, how many times a second, and how soon a tenth of that is left. It uses the boxes, layers and infill of the load test, and the weight of everything: of the parts with their infill, and of what stands on them, with its centre of gravity where that really is. What the weight presses against the wall stays there. The ways a thing swings by itself come from Lanczos' method.
+
+- The push is 2 N unless told, a light touch. Twice the push, twice the swing.
+- Each swing loses 0.8 to 2.5 % of what would stop it at once. That was measured on bars of PLA, PETG and ABS, where it was 0.8 to 2.5 % [15][16][17]; one study of ABS found [up to 6 %](https://www.frontiersin.org/journals/mechanical-engineering/articles/10.3389/fmech.2026.1966142/full). So the time until it is still is a range.
+- Below 10 swings a second it is told that steps and typing can keep it going. People step 1.8 to 2.2 times a second, and with the overtones of that floors up to 9 or 10 Hz build up a swing [18][19].
+
+| Checked against | Result |
+| --- | --- |
+| A steel bar held at one end, by the textbook: up and down, sideways, and its next bend | Within 1 % |
+| The same with 20 kg whose centre is 40 mm beyond its end, by hand | Within 1.5 %, how fast and how far |
+| Printed bars of 150 × 15 × 3 mm, struck in the lab [15], first and second bend | PLA 3 to 8 % quicker than it was, ABS 9 to 19 %, PETG 29 to 33 % |
+
+**A real print swings slower than this says**, by up to a quarter, and then gives up to 1.8 times as far: one bar of each plastic was measured, all three to the same side. The wall, the desk, screws and joints are taken for firm; each that gives makes it slower still. It is an estimate for comparing shapes, and for seeing early that something will wobble. TPU is not followed.
+
 ## Sources
 
 1. Ahmed, Susmel: static assessment of notched 3D-printed PLA, [eprints.whiterose.ac.uk/138308](https://eprints.whiterose.ac.uk/id/eprint/138308/)
@@ -122,5 +138,10 @@ It knows this weight at these places and nothing else. A part that is also leane
 12. Ferrari, Sigmund, Guest 2021: topology optimization with linearized buckling criteria, [arXiv 2101.02973](https://arxiv.org/abs/2101.02973)
 13. Sigmund and others: density methods and their filters, [TopOpt, DTU](https://www.topopt.mek.dtu.dk/apps-and-software/efficient-topology-optimization-in-matlab)
 14. Perez, Celik, Karkkainen 2021: strength between the layers of printed PLA, [PMC9828590](https://pmc.ncbi.nlm.nih.gov/articles/PMC9828590/)
+15. Doğanay Katı 2026: modal analysis of printed ABS, PLA and PETG beams, [10.17714/gumusfenbil.1806539](https://dergipark.org.tr/en/download/article-file/5342927)
+16. He, Fan, Khan 2026: damping of printed structures by infill, [10.1177/10775463251387454](https://journals.sagepub.com/doi/full/10.1177/10775463251387454)
+17. Damping of ABS cantilevers by nozzle, infill and pattern, [Polymers 15, 257](https://www.mdpi.com/2073-4360/15/2/257)
+18. Steel Construction Institute: Design of floors for vibration, [SCI P354](https://www.steelconstruction.info/images/5/5a/SCI_P354.pdf)
+19. Vibrations of a low-frequency floor under various loads, [10.21307/acee-2021-034](https://reference-global.com/article/10.21307/acee-2021-034)
 
 The strengths, spreads and softening temperatures are from the makers' data sheets. The straight line for warmth, the factors for `little` and `high`, the shares of nylon and TPU, and all numbers of wood, metal, acrylic and glass are judgement.

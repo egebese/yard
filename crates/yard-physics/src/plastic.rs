@@ -121,6 +121,11 @@ impl Stuff {
         std::array::from_fn(|i| std::array::from_fn(|j| skin * self.solid[i][j] + (1.0 - skin) * self.core[i][j]))
     }
 
+    /// How much plastic is in a box of which `skin` is solid, as a share of a full one.
+    pub fn full(&self, skin: f64) -> f64 {
+        skin + (1.0 - skin) * self.density
+    }
+
     /// The stresses that a strain puts into the skin and into the infill.
     pub fn stresses(&self, strain: &[f64; 6]) -> [[f64; 6]; 2] {
         [&self.solid, &self.core].map(|d| std::array::from_fn(|i| (0..6).map(|j| d[i][j] * strain[j]).sum()))

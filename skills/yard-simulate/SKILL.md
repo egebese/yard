@@ -1,6 +1,6 @@
 ---
 name: yard-simulate
-description: 'Use to make things in a Yard scene move and to test them: drawers, lids, hinges, arms and sliders, what they hit, how far they open, whether something tips over, falls or slides. Triggers: "simülasyon", "nasıl açılıyor", "çarpıyor mu", "sığıyor mu", "devrilir mi", "düşer mi", "hareket ettir", collision, tipping, drop test. How much weight something carries: yard-strength. For modelling the parts see yard.'
+description: 'Use to make things in a Yard scene move and to test them: drawers, lids, hinges, arms and sliders, what they hit, how far they open, whether something tips over, falls, slides, or wobbles when touched. Triggers: "sallanır mı", "titrer mi", "titreşim", "wobble", "vibration", "natural frequency", "simülasyon", "nasıl açılıyor", "çarpıyor mu", "sığıyor mu", "devrilir mi", "düşer mi", "hareket ettir", collision, tipping, drop test. How much weight something carries: yard-strength. For modelling the parts see yard.'
 ---
 # Moving and testing in Yard
 
@@ -31,6 +31,13 @@ yard test fall --push 20 --toward 0,1,0 --at 0,0,400
 Before the first: every board and bought thing has its `material` or `weight`, else it counts as the printer's plastic. `locked` objects are the surroundings.
 
 - **Load**, what something may carry, has its own skill: yard-strength.
+- **Shake** (tool `shake`, `yard test shake`) tells how a thing swings when it is pushed and let go: how far, how many times a second, how soon it is still. For monitor arms, camera and phone holders, lamps, shelves. Give what it carries (`kg`), where that is fixed (`at`, `foot`), and its centre of gravity (`centre`): a camera's is above its mount, a screen's in front of its arm, and that lever counts as much as the weight. `hold` as for the load test.
+
+```sh
+yard test shake --ids arm --kg 0.6 --at 0,-120,80 --foot 30 --centre 0,-120,115 --hold screws
+```
+
+  Below 10 swings a second, steps and typing keep it going. What helps, best first: bring the weight nearer to what holds it, brace it across the way it swings (`towards`), make it thicker that way (twice as thick: eight times as stiff), a stiffer plastic (PLA before PETG). More infill hardly changes the pace, as it adds weight too. Test again and compare: the comparison is surer than the numbers. Real prints swung up to a quarter slower, and the wall or desk gives as well: say so. It says nothing about strength: that is the load test.
 - **Tip** treats `ids` as one rigid thing standing on its lowest points. Name the `ids`: leave out what stands beside it and brackets that reach below its feet. Test the worst pose, full drawers included (`--kg`, `--at`), not only the tidy one. A motion that can't get to the pose is taken as far as it goes and a warning says so: quote that number.
 - **Fall** lets things go. Joined, they hold together and move only by their motions; `--loose` lets every part fall by itself, bolts and glue do not exist then.
 

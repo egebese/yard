@@ -272,6 +272,40 @@ enum Test {
         #[arg(long)]
         json: bool,
     },
+    /// How far something swings when it is pushed and let go, how fast, and how soon it is still
+    Shake {
+        /// Comma-separated; default: everything that is not locked and has no motion
+        #[arg(long, default_value = "")]
+        ids: String,
+        /// What it carries while it swings; default: nothing but itself
+        #[arg(long, default_value_t = 0.0)]
+        kg: f64,
+        /// Where that stands or is fixed, as x,y,z on the surface; default: spread over all that looks up
+        #[arg(long, allow_hyphen_values = true)]
+        at: Option<String>,
+        /// How wide it stands there
+        #[arg(long, default_value_t = 60.0)]
+        foot: f64,
+        /// Its centre of gravity, as x,y,z: a camera is above its mount, a screen in front of its arm. Default: as --at
+        #[arg(long, allow_hyphen_values = true)]
+        centre: Option<String>,
+        /// What is held still, as in `yard test load`
+        #[arg(long, default_value = "bottom", allow_hyphen_values = true)]
+        hold: String,
+        /// Newtons of the push: 2 is a light touch
+        #[arg(long, default_value_t = 2.0)]
+        push: f64,
+        /// What it will be sliced for: draft, everyday, strong or fine
+        #[arg(long = "for", default_value = "strong", value_parser = word::<Purpose>)]
+        purpose: Purpose,
+        /// Percent, when not the purpose's
+        #[arg(long)]
+        infill: Option<u32>,
+        #[arg(long)]
+        walls: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
     /// How far something can lean, and how hard it can be pushed, before it tips
     Tip {
         /// What stands there as one thing; default: everything that is not locked
@@ -757,8 +791,6 @@ fn stopped_text(text: &mut String, doc: &Doc, stopped: &[Contact]) -> std::fmt::
 }
 
 fn load_text(text: &mut String, doc: &Doc, req: &LoadRequest, r: &LoadResult) -> Result<()> {
-    let place = |p: [f64; 3]| format!("[{}]", p.map(n).join(", "));
-    let percent = |v: f64| format!("{:.0} %", v * 100.0);
     // Rounded up to the weight asked, a rating below it would read as enough.
     let short = |kg: f64| if figures(kg).parse::<f64>().is_ok_and(|f| f < r.kg) { figures(kg) } else { format!("{}", (kg * 100.0).floor() / 100.0) };
     let (rated, asked) = (r.rated.unwrap_or_default(), n(r.kg));
@@ -824,6 +856,14 @@ fn load_text(text: &mut String, doc: &Doc, req: &LoadRequest, r: &LoadResult) ->
     Ok(())
 }
 
+fn place(p: [f64; 3]) -> String {
+    format!("[{}]", p.map(n).join(", "))
+}
+
+fn percent(v: f64) -> String {
+    format!("{:.0} %", v * 100.0)
+}
+
 /// Two figures: more would say more than is known.
 fn figures(v: f64) -> String {
     if v <= 0.0 || !v.is_finite() {
@@ -844,6 +884,26 @@ fn run_test(c: &Client, test: Test) -> Result<String> {
                 return Ok(serde_json::to_string(&r)? + "\n");
             }
             load_text(&mut text, &s.doc, &req, &r)?;
+        }
+        Test::Shake { ids: list, kg, at, foot, centre, hold, push, purpose, infill, walls, json } => {
+            let print = SliceChoices { purpose, infill, walls, ..SliceChoices::default() };
+            let req = ShakeRequest { ids: ids(&list), kg, at: point(at)?, foot, centre: point(centre)?, hold: held(&hold)?, push, print };
+            let r: ShakeResult = c.post_for("test/shake", &req)?;
+            if json {
+                return Ok(serde_json::to_string(&r)? + "\n");
+            }
+            let way = |v: [f64; 3]| format!("[{}]", v.map(|x| n((x * 100.0).round() / 100.0)).join(", "));
+            writeln!(text, "pushed with {} N towards {} at {} it gives {} mm; let go, it swings that far {} times a second and is down to a tenth after {} to {} s", n(r.push), way(r.toward), place(r.at), figures(r.sway), figures(r.hz), figures(r.still[0]), figures(r.still[1]))?;
+            writeln!(text, "with {} kg on it, itself {} kg. Real prints swung up to a quarter slower than worked out, and then give up to 1.8 times as far; a wall, desk or joint that gives adds to that", n(r.kg), figures(r.own))?;
+            for s in &r.swings {
+                writeln!(text, "  {} times a second, towards {}: {} of what the push does", figures(s.hz), way(s.way), percent(s.share))?;
+            }
+            if let Some(p) = r.printing {
+                writeln!(text, "printed with: {} walls, {} % infill, {} mm of solid sides", p.walls, p.infill, n(p.side))?;
+            }
+            for note in &r.notes {
+                writeln!(text, "note: {note}")?;
+            }
         }
         Test::Tip { ids: list, pose: at_pose, kg, at } => {
             let req = TipRequest { ids: ids(&list), values: pose(&s.doc, at_pose.split(','))?, kg, at: point(at)? };

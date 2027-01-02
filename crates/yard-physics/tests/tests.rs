@@ -3,7 +3,7 @@
 use glam::{DQuat, DVec3};
 use serde_json::{Value, json};
 use yard_kernel::{Kernel, Piece};
-use yard_model::{Break, Doc, Error, Infill, Lasts, Layers, LoadRequest, LoadResult, Material, Op, Printing, Stakes, TipRequest, Values, Verdict, apply};
+use yard_model::{Break, Doc, Error, Infill, Lasts, Layers, LoadRequest, LoadResult, Material, Op, Printing, ShakeResult, Stakes, TipRequest, Values, Verdict, apply};
 use yard_physics::{simulate, tip};
 
 fn scene(ops: Value) -> (Doc, Vec<Piece>) {
@@ -29,6 +29,10 @@ fn strong() -> Printing {
 
 fn load(doc: &Doc, pieces: &[Piece], req: Value, printing: Printing) -> LoadResult {
     yard_physics::load(doc, pieces, &serde_json::from_value(req).unwrap(), &printing).unwrap().0
+}
+
+fn shake(doc: &Doc, pieces: &[Piece], req: Value, printing: Printing) -> ShakeResult {
+    yard_physics::shake(doc, pieces, &serde_json::from_value(req).unwrap(), &printing).unwrap().0
 }
 
 /// The parts as printed with their layers stacked along `up`.
@@ -239,6 +243,51 @@ fn layered_parts_bend_as_another_program_says() {
 }
 
 #[test]
+fn a_bar_swings_as_the_textbook_says() {
+    let (doc, pieces) = scene(json!([{"op": "add", "node": {"id": "bar", "material": "steel", "pos": [150, 0, 0], "shape": {"kind": "box", "size": [300, 30, 6]}}}]));
+    let (stiff, mass) = (205_000.0 * 30.0 * 6.0f64.powi(3) / 12.0, 300.0 * 30.0 * 6.0 * 7.85e-9);
+    let free = shake(&doc, &pieces, json!({"hold": "left"}), strong());
+    // Held at one end: 3.516, and 22.03 for the next. Across its width it is five times as stiff.
+    let pace = |root: f64, stiff: f64| root / std::f64::consts::TAU * (stiff / (mass * 300.0f64.powi(3))).sqrt();
+    for (swing, want) in free.swings.iter().zip([pace(3.516, stiff), pace(3.516, 25.0 * stiff), pace(22.03, stiff)]) {
+        about(swing.hz, want, 0.01);
+    }
+    assert!(free.swings[0].way[2].abs() > 0.99 && free.swings[1].way[1].abs() > 0.99 && free.swings[0].share > 0.95);
+    about(free.sway, 2.0 * 300.0f64.powi(3) / 3.0 / stiff, 0.02);
+    assert!(free.toward[2] > 0.99 && free.at[0] == 300.0 && free.hz == free.swings[0].hz && free.still[0] < free.still[1]);
+    about(free.own, mass * 1000.0, 0.01);
+    // 2 kg whose centre is 40 mm beyond the end and 30 mm above it: the bar bends by the force and by its lever.
+    let loaded = shake(&doc, &pieces, json!({"kg": 20, "at": [300, 0, 6], "foot": 4, "centre": [340, 0, 3], "hold": "left", "push": 5}), strong());
+    let gives = (300.0f64.powi(3) / 3.0 + 300.0f64.powi(2) * 40.0 + 300.0 * 40.0f64.powi(2)) / stiff;
+    about(loaded.hz, (1.0 / (0.02 * gives)).sqrt() / std::f64::consts::TAU, 0.015);
+    about(loaded.sway, 5.0 * gives, 0.02);
+    // Spread along it, a weight swings as if the bar were that much heavier.
+    let books = shake(&doc, &pieces, json!({"kg": 3.0 * mass * 1000.0, "hold": "left"}), strong());
+    about(books.hz, free.hz / 2.0, 0.01);
+    about(books.own, free.own, 1e-6);
+    let refused = |req: Value| yard_physics::shake(&doc, &pieces, &serde_json::from_value(req).unwrap(), &strong()).unwrap_err().0;
+    assert!(refused(json!({"kg": 1, "centre": [0, 0, 9]})).contains("give both"));
+    assert!(refused(json!({"kg": -1})).contains("0 or more"));
+    assert!(refused(json!({"push": 0})).contains("above 0"));
+    assert!(refused(json!({"kg": 1, "at": [300, 0, 200], "hold": "left"})).contains("near `at`"));
+    assert!(refused(json!({"hold": "screws"})).contains("no screw holes"));
+}
+
+#[test]
+fn printed_bars_swing_as_they_did_in_the_lab() {
+    for (id, grams, hz) in [("pla", 7.589, [27.177, 183.364]), ("abs", 6.2837, [24.404, 173.139]), ("petg", 7.7153, [18.326, 121.075])] {
+        let (doc, pieces) = scene(json!([{"op": "add", "node": {"id": "bar", "material": id, "weight": grams / 1000.0, "pos": [75, 0, 0], "shape": {"kind": "box", "size": [150, 15, 3]}}}]));
+        let r = shake(&doc, &pieces, json!({"hold": "left", "kg": 0.0005, "at": [148, 0, 3], "foot": 4}), Printing::new(2, 100, 0.4));
+        // Only up and down was measured. They swung slower, PETG by a quarter: one bar of each, and clamps give.
+        let up: Vec<f64> = r.swings.iter().filter(|s| s.way[2].abs() > 0.5).map(|s| s.hz).collect();
+        assert_eq!(up.len(), 2);
+        for (got, lab) in up.iter().zip(hz) {
+            assert!((1.0..1.35).contains(&(got / lab)), "{id}: {got} Hz, in the lab {lab}");
+        }
+    }
+}
+
+#[test]
 fn a_bracket_on_a_bolt_bends_as_its_lines_do() {
     let (doc, pieces) = scene(json!([
         {"op": "add", "node": {"id": "l", "material": "pla", "shape": {"kind": "extrude", "sketch": {"loops": [{"type": "path", "pts": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 50, "r": 10}, {"x": 60, "y": 50}, {"x": 60, "y": 60}, {"x": 0, "y": 60}]}]}, "h": 40}}},
@@ -361,6 +410,26 @@ fn a_slender_column_bows_out() {
 }
 
 /// Held by screws it leans on the wall, which only pushes: still everything grows with the weight.
+#[test]
+fn a_shelf_on_screws_swings_at_its_open_side() {
+    // A plate on the wall behind it, with two screws, and a board in front.
+    let hole = |id: &str, x: f64| json!({"op": "add", "node": {"id": id, "hole": true, "pos": [x, 10, 30], "rot": [90, 0, 0], "shape": {"kind": "cylinder", "d": 4.4, "h": 20}}});
+    let (doc, pieces) = scene(json!([
+        {"op": "add", "node": {"id": "plate", "material": "petg", "pos": [0, 3, 0], "shape": {"kind": "box", "size": [80, 6, 60]}}},
+        {"op": "add", "node": {"id": "board", "material": "petg", "pos": [0, -50, 0], "shape": {"kind": "box", "size": [80, 101, 6]}}},
+        hole("a", -28.0), hole("b", 28.0),
+        {"op": "group", "id": "shelf", "ids": ["plate", "board", "a", "b"]},
+    ]));
+    let req = json!({"kg": 0.5, "at": [0, -80, 6], "foot": 30, "centre": [0, -80, 46], "hold": "screws"});
+    let r = shake(&doc, &pieces, req.clone(), strong());
+    assert!(r.hz > 5.0 && r.hz < 60.0 && r.swings.len() == 3, "{r:?}");
+    assert!(r.swings.windows(2).all(|w| w[0].hz <= w[1].hz) && r.swings.iter().map(|s| s.share).sum::<f64>() <= 1.0 + 1e-6);
+    // Twice as heavy it goes slower; lower down it is steadier.
+    let with = |k: &str, v: Value| { let mut r = req.clone(); r[k] = v; shake(&doc, &pieces, r, strong()) };
+    about(with("kg", json!(1.0)).hz, r.hz / 2f64.sqrt(), 0.08);
+    assert!(with("centre", json!([0, -80, 6])).sway < r.sway);
+}
+
 #[test]
 fn another_weight_needs_no_other_test() {
     let (doc, pieces) = scene(json!([

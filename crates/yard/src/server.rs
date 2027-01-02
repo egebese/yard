@@ -107,7 +107,7 @@ impl App {
         r.made += 1;
         let id = r.made.to_string();
         r.kept.push_back((id.clone(), bytes));
-        if r.kept.len() > 8 {
+        if r.kept.len() > 12 {
             r.kept.pop_front();
         }
         id
@@ -227,6 +227,8 @@ fn router(app: Arc<App>, port: u16, version: ServerVersion) -> Router {
         .route("/api/test/load/{id}", get(recording))
         .route("/api/lighten", post(lighten))
         .route("/api/lighten/{id}", get(lightening).delete(stop_lightening))
+        .route("/api/test/shake", post(test_shake))
+        .route("/api/test/shake/{id}", get(recording))
         .route("/api/test/tip", post(test_tip))
         .route("/api/test/fall", post(test_fall))
         .route("/api/test/fall/{id}", get(recording))
@@ -591,6 +593,7 @@ async fn doing(Shared(app): Ctx, req: Request, next: Next) -> Response {
         "/api/check" => "Checking that it prints",
         "/api/simulate" => "Trying how it moves",
         "/api/test/load" => "Testing what it carries",
+        "/api/test/shake" => "Testing how it swings",
         "/api/test/tip" => "Testing whether it stands",
         "/api/test/fall" => "Letting it fall",
         "/api/render.png" => "Looking at it",
@@ -680,6 +683,24 @@ async fn test_load(Shared(app): Ctx, headers: HeaderMap, Json(req): Json<LoadReq
         let result = LoadResult { rev, id: app.record(field.encode()), ..result };
         if watched {
             app.live(Watch::Tested(Box::new((req, result.clone()))));
+        }
+        Ok(Json(result))
+    })
+    .await
+}
+
+async fn test_shake(Shared(app): Ctx, headers: HeaderMap, Json(req): Json<ShakeRequest>) -> Answer<Json<ShakeResult>> {
+    let watched = from_tools(&headers);
+    blocking(move || {
+        let (rev, doc, mut pieces) = app.stage()?;
+        let printing = printed(&doc, &mut pieces, &req.print);
+        let (mut result, shapes) = yard_physics::shake(&doc, &pieces, &req, &printing)?;
+        result.rev = rev;
+        for (swing, shape) in result.swings.iter_mut().zip(shapes) {
+            swing.id = app.record(shape.encode());
+        }
+        if watched {
+            app.live(Watch::Shaken(Box::new((req, result.clone()))));
         }
         Ok(Json(result))
     })

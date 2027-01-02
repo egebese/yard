@@ -114,6 +114,9 @@ impl Yard {
         tools.add_route(tool("lighten", "Take away what a flat printed part (hook, bracket, arm) does not need to carry its weight: openings straight through its layers, no supports, rated by Yard's standard on the finished shape. Takes about a minute. Only changes the scene if apply is true; one undo takes it back.", write.clone(), |c, a: Lighten| {
             command(c, Cmd::Lighten { weight: a.load.into(), strut: a.strut, outline: a.outline, apply: a.apply })
         }));
+        tools.add_route(tool("shake", "Tell how a part swings when it is pushed and let go, with what it carries on it: how far, how many times a second, how soon it is still, and every way it swings by itself. For monitor arms, camera and phone holders, shelves, lamps. An estimate: real prints swing somewhat slower and further.", read.clone(), |c, a: Shake| {
+            run_test(c, Test::Shake { ids: a.ids.join(","), kg: a.kg, at: a.at, foot: a.foot.unwrap_or(60.0), centre: a.centre, hold: a.hold.unwrap_or_else(|| "bottom".into()), push: a.push.unwrap_or(2.0), purpose: a.purpose.unwrap_or(Purpose::Strong), infill: a.infill, walls: a.walls, json: false })
+        }));
         tools.add_route(tool("tip", "Estimate stability, centre of gravity, tilt angle and push needed to tip the assembly.", read.clone(), |c, a: Tip| {
             run_test(c, Test::Tip { ids: a.ids.join(","), pose: a.pose, kg: a.kg, at: a.at })
         }));
@@ -291,6 +294,32 @@ struct Lighten {
     /// Make the change. Else only tell what it would save.
     #[serde(default)]
     apply: bool,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Shake {
+    /// Objects to test. Defaults to unlocked parts without motions.
+    ids: Vec<String>,
+    /// What it carries while it swings, in kg (0 by default).
+    kg: f64,
+    /// Surface point as x,y,z where that stands or is fixed. Omit to spread it along the top.
+    at: Option<String>,
+    /// How wide it stands there, in mm (60 by default).
+    foot: Option<f64>,
+    /// Its centre of gravity as x,y,z: a camera is above its mount, a screen in front of its arm. Defaults to `at`.
+    centre: Option<String>,
+    /// How it is held, as for `load`.
+    hold: Option<String>,
+    /// Newtons of the push (default 2, a light touch).
+    push: Option<f64>,
+    /// What it will be sliced for: strong (default), everyday, fine or draft.
+    #[schemars(with = "Option<String>")]
+    purpose: Option<Purpose>,
+    /// Infill percentage, when not the purpose's.
+    infill: Option<u32>,
+    /// Wall loops, when not the purpose's.
+    walls: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]

@@ -42,6 +42,7 @@ A failed request answers 4xx/5xx with `Failure`.
 | `GET /ws`, `{"live": …}` | `WatchMessage`: what an agent does, for editors to show while it happens: how its edits came together step by step, what it is at, the load it tested, the search it started |
 | `POST /api/lighten` | `LightenRequest` → `LightenState`: starts looking for a lighter shape of one part; `GET /api/lighten/{id}` tells how far it is and what was found, `DELETE` stops it, as does another search. Changes nothing: `found.fix` has the edits, to be sent with `only_at` |
 | `POST /api/test/load` | `LoadRequest` → `LoadResult`: what the parts may carry by [STRENGTH.md](STRENGTH.md), in a few seconds; its coloured shape is `GET /api/test/load/{id}` (`LoadField::encode`) |
+| `POST /api/test/shake` | `ShakeRequest` → `ShakeResult`: how something swings when it is pushed and let go, as in [STRENGTH.md](STRENGTH.md#does-it-swing); the shape of each way it swings is `GET /api/test/shake/{id}` (`LoadField::encode`) |
 | `POST /api/test/tip` | `TipRequest` → `TipResult` |
 | `POST /api/test/fall` | `FallRequest` → `FallResult`; its recording is `GET /api/test/fall/{id}` (`Frames::encode`) |
 | `GET /api/drawing.svg?views=front,top&…` | The drawing sheet (`DrawingOptions` as query), black on white |

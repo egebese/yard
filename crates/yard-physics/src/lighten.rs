@@ -557,7 +557,7 @@ pub fn lighten(kernel: &mut Kernel, doc: &Doc, pieces: &[Piece], req: &LightenRe
                 let bent = search.model.bent(&solved, &search.leans)?;
                 let shown = Piece { solid: solid.clone(), ..piece.clone() };
                 shape = Draft { grams: weigh(&solid), pieces: whole(&solid), loops, solid };
-                if !watch(Tried { before, grams: shape.grams, field: surface(&[&shown], &[0], &search.model, &bent, SKETCHY) }) {
+                if !watch(Tried { before, grams: shape.grams, field: surface(&[&shown], &[0], &search.model, &bent.shift, |n, i| bent.strain(n, i), SKETCHY) }) {
                     return Err(stop());
                 }
             }

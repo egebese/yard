@@ -8,7 +8,7 @@ You drag, draw and type dimensions; the agent edits the same document through Ya
 - **Watch it being made**: what the agent sends appears part by part, with words for each step; its load tests and searches show in your view as well.
 - **Exact CAD** (OpenCASCADE): primitives, sketches, extrude, revolve, sweep, loft, threads, text, holes, fillets, chamfers, shells, patterns, parameters and formulas. STEP in and out.
 - **Meshes** (Manifold): STL, OBJ, 3MF and GLB, repaired into solids and combined with CAD bodies.
-- **Simulate**: drawers, lids and arms move by hand or by themselves and stop at what they hit; tipping and fall tests.
+- **Simulate**: drawers, lids and arms move by hand or by themselves and stop at what they hit; tests of how a thing swings when it is touched, whether it tips, and how it falls.
 - **Strength**: rates what a part may carry in its use, from layer direction, walls, infill, filament, time, warmth and stakes, by [a standard with sources](STRENGTH.md), and names the trial to do on the real part. Stress (MPa), strength used and bending show on the part with lines of equal value, and follow the weight as you change it. It is an estimate, and never meant for anything a person's safety hangs on.
 - **Make it lighter**: takes away what a hook, bracket or arm does not need to carry its weight, while you watch. The result is ordinary CAD, rated and checked before it is offered.
 - **Print check**: bed, walls, overhangs, floating or unjoined parts, overlaps, weight, with one-click fixes.
@@ -55,7 +55,7 @@ It is signed for this Mac only. On another one, macOS asks to allow it under Sys
 | Path | Contents |
 | --- | --- |
 | `crates/yard-model` | The document, its edits, the API types; shared by all others |
-| `crates/yard-physics` | Collisions of moving parts, load, tipping and fall tests |
+| `crates/yard-physics` | Collisions of moving parts, and the tests: load, swinging, tipping and falls |
 | `crates/yard-kernel` | Geometry, import and export, print check, drawings |
 | `crates/yard-render` | wgpu renderer, camera, picking, gizmos; browser and headless |
 | `crates/yard-printer` | Reading a Bambu Lab printer on the local network |

@@ -228,7 +228,7 @@ async function act(): Promise<void> {
     await reply("auto", "Design a wall hook for a 2 kg bag, and think about which way up it prints.");
   } else if (scene === "streaming") {
     emit({ type: "agent_start" });
-    emit({ type: "queue_update", steering: [], followUp: ["Then slice it in PETG"] });
+    emit({ type: "queue_update", steering: ["Put the pegboard at the back, not at the side, and move the monitor to the front so there is room for the lamp"], followUp: ["Then slice it in PETG"] });
     emit({ type: "subagent_progress", payload: { agent: "task", progress: { id: "MassBee", status: "running", description: "Look up M4 countersink sizes", recentOutput: [], durationMs: 2600 } } });
     await think("th", 0, [[0, "A 2 kg bag on a 57 mm arm is about 1.1 N·m at the plate, "], [600, "so the rib matters more than the plate's thickness."]]);
     await stream(`${LONG}\n\n${LONG}`, "s1", 120);

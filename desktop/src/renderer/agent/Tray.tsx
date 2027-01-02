@@ -166,7 +166,7 @@ function Queued() {
       {q.steering.map((text, i) => (
         <li key={`s${i}`}>
           <span className="queued-when">{i < q.live ? "Being read" : "Next"}</span>
-          <span className="queued-text">{text}</span>
+          <span className="queued-text" title={text}>{text}</span>
           {i >= q.live && (
             <button type="button" className="key" aria-label="Take the message back" data-tip="Take back" onClick={() => void removeQueued(text, "steering")}>
               <Icon name="x" />
@@ -177,7 +177,7 @@ function Queued() {
       {q.followUp.map((text, i) => (
         <li key={`f${i}`}>
           <span className="queued-when">After this</span>
-          <span className="queued-text">{text}</span>
+          <span className="queued-text" title={text}>{text}</span>
           <button type="button" className="key" aria-label="Send it now" data-tip="Send now" onClick={() => void promoteQueued(text)}>
             <Icon name="arrow-up" />
           </button>

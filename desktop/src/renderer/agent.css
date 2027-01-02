@@ -200,14 +200,14 @@
 .plan-head { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 0 9px; text-align: left; font-size: 12.5px; }
 .plan-head > .ic:first-child { width: 14px; height: 14px; color: var(--t3); }
 .plan-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plan-list { display: grid; gap: 1px; padding: 0 9px 8px; }
+.plan-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 0 9px 8px; }
 .plan-list li, .helpers li, .queued li { display: flex; align-items: center; gap: 7px; min-height: 24px; font-size: 12.5px; color: var(--t2); }
 .plan-list .ic { width: 14px; height: 14px; color: var(--t3); }
 .plan-list .completed { color: var(--t3); text-decoration: line-through; }
 .plan-list .completed .ic { color: var(--ok); }
 .plan-list .in_progress { color: var(--t1); }
 .plan-list .in_progress .ic { color: var(--agent); }
-.helpers, .queued { display: grid; padding: 3px 4px 3px 9px; }
+.helpers, .queued { display: grid; grid-template-columns: minmax(0, 1fr); padding: 3px 4px 3px 9px; }
 .helpers .ic { width: 14px; height: 14px; color: var(--agent); }
 .helper-name { font-weight: 500; color: var(--t1); }
 .helper-what, .queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
